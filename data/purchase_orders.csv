@@ -1,0 +1,6 @@
+po_number,vendor_id,description,po_amount,billed_to_date,status
+PO-2026-1001,V001,Office stationery and printer supplies (Q4),118000,0,open
+PO-2026-1002,V002,Warehouse-to-store freight (Nov-Dec),590000,0,open
+PO-2026-1003,V003,Laptop provisioning and setup (40 units),236000,0,open
+PO-2026-1004,V003,Annual helpdesk support retainer,59000,0,open
+PO-2026-0990,V001,Pantry supplies (Q3),35400,35400,closed

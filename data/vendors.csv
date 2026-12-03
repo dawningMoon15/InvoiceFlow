@@ -1,0 +1,5 @@
+vendor_id,vendor_name,gstin,bank_account,ifsc,status
+V001,Acme Office Supplies Pvt Ltd,27AABCA1234F1Z5,50100234564521,HDFC0001234,approved
+V002,BrightPath Logistics LLP,29AAKFB5678K1Z2,91802003347765,UTIB0000456,approved
+V003,Zenith IT Services Pvt Ltd,07AACCZ9012M1Z8,00112233445566,ICIC0000789,approved
+V004,Quickfix Facilities,33AAGFQ3456P1Z1,32104455667788,SBIN0001122,blocked

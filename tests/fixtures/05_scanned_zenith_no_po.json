@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Zenith IT Services Pvt Ltd",
+  "vendor_gstin": "07AACCZ9012M1Z8",
+  "vendor_bank_account": "00112233445566",
+  "vendor_ifsc": "ICIC0000789",
+  "invoice_number": "ZIT-2611",
+  "invoice_date": "21-Nov-2026",
+  "due_date": null,
+  "po_number": null,
+  "currency": "INR",
+  "line_items": [
+    {
+      "description": "Laptop provisioning & imaging - 40 units",
+      "quantity": 40,
+      "unit_price": null,
+      "amount": 200000
+    }
+  ],
+  "subtotal": 200000,
+  "tax_amount": 36000,
+  "tax_description": "CGST 9% + SGST 9%",
+  "total_amount": 236000,
+  "is_scanned": true,
+  "field_confidence": {
+    "vendor_name": 0.99,
+    "invoice_number": 0.9,
+    "invoice_date": 0.98,
+    "po_number": 0,
+    "total_amount": 0.93
+  },
+  "extraction_notes": "Scanned, slightly tilted image. No purchase order reference printed."
+}

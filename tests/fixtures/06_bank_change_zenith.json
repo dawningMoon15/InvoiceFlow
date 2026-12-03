@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Zenith IT Services Pvt Ltd",
+  "vendor_gstin": "07AACCZ9012M1Z8",
+  "vendor_bank_account": "77889900112233",
+  "vendor_ifsc": "YESB0000321",
+  "invoice_number": "ZIT-2618",
+  "invoice_date": "25-Nov-2026",
+  "due_date": "25-Dec-2026",
+  "po_number": "PO-2026-1004",
+  "currency": "INR",
+  "line_items": [
+    {
+      "description": "Helpdesk support retainer - Dec 2026",
+      "quantity": 1,
+      "unit_price": 50000,
+      "amount": 50000
+    }
+  ],
+  "subtotal": 50000,
+  "tax_amount": 9000,
+  "tax_description": "IGST @ 18%",
+  "total_amount": 59000,
+  "is_scanned": false,
+  "field_confidence": {
+    "vendor_name": 0.99,
+    "invoice_number": 0.99,
+    "invoice_date": 0.98,
+    "po_number": 0.98,
+    "total_amount": 0.99
+  },
+  "extraction_notes": "Invoice states the vendor's bank account has changed."
+}

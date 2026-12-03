@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Acme Office Supplies Pvt Ltd",
+  "vendor_gstin": "27AABCA1234F1Z5",
+  "vendor_bank_account": "50100234564521",
+  "vendor_ifsc": "HDFC0001234",
+  "invoice_number": "INV-A-7781",
+  "invoice_date": "03-Nov-2026",
+  "due_date": null,
+  "po_number": "PO-2026-1001",
+  "currency": "INR",
+  "line_items": [
+    {
+      "description": "Office supplies as per order (toner, paper, stationery kits)",
+      "quantity": null,
+      "unit_price": null,
+      "amount": 100500
+    }
+  ],
+  "subtotal": 100500,
+  "tax_amount": 18090,
+  "tax_description": "CGST 9% + SGST 9%",
+  "total_amount": 118590,
+  "is_scanned": false,
+  "field_confidence": {
+    "vendor_name": 0.99,
+    "invoice_number": 0.99,
+    "invoice_date": 0.98,
+    "po_number": 0.98,
+    "total_amount": 0.99
+  },
+  "extraction_notes": "Document is titled 'Payment reminder - invoice copy'; line items bundled into one line."
+}
