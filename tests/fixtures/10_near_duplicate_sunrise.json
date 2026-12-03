@@ -1,0 +1,40 @@
+{
+  "vendor_name": "Sunrise Packaging Pvt Ltd",
+  "vendor_gstin": "29AAJCS4455K1ZR",
+  "vendor_bank_account": "10023004500678",
+  "vendor_ifsc": "KKBK0008123",
+  "invoice_number": "SPPL/2026/347",
+  "invoice_date": "2026-11-15",
+  "due_date": "2026-12-15",
+  "po_number": "PO-2026-1005",
+  "currency": "INR",
+  "line_items": [
+    {
+      "description": "Corrugated carton 5-ply 18x12x12 in",
+      "quantity": 1500,
+      "unit_price": 100,
+      "amount": 150000
+    }
+  ],
+  "subtotal": 150000,
+  "tax_amount": 27000.0,
+  "tax_description": "CGST @ 9% + SGST @ 9%",
+  "tax_type": "CGST+SGST",
+  "total_amount": 177000.0,
+  "is_scanned": false,
+  "is_invoice": true,
+  "field_confidence": {
+    "vendor_name": 0.99,
+    "vendor_gstin": 0.99,
+    "invoice_number": 0.99,
+    "invoice_date": 0.99,
+    "due_date": 0.99,
+    "po_number": 0.99,
+    "vendor_bank_account": 0.99,
+    "vendor_ifsc": 0.99,
+    "subtotal": 0.99,
+    "tax_amount": 0.99,
+    "total_amount": 0.99
+  },
+  "extraction_notes": "Same amount as SPPL/2026/311, new invoice number."
+}

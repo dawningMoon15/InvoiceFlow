@@ -1,11 +1,11 @@
 {
   "vendor_name": "Zenith IT Services Pvt Ltd",
-  "vendor_gstin": "07AACCZ9012M1Z8",
+  "vendor_gstin": "07AACCZ9012M1ZY",
   "vendor_bank_account": "77889900112233",
   "vendor_ifsc": "YESB0000321",
   "invoice_number": "ZIT-2618",
-  "invoice_date": "25-Nov-2026",
-  "due_date": "25-Dec-2026",
+  "invoice_date": "2026-11-25",
+  "due_date": "2026-12-25",
   "po_number": "PO-2026-1004",
   "currency": "INR",
   "line_items": [
@@ -17,16 +17,24 @@
     }
   ],
   "subtotal": 50000,
-  "tax_amount": 9000,
+  "tax_amount": 9000.0,
   "tax_description": "IGST @ 18%",
-  "total_amount": 59000,
+  "tax_type": "IGST",
+  "total_amount": 59000.0,
   "is_scanned": false,
+  "is_invoice": true,
   "field_confidence": {
     "vendor_name": 0.99,
+    "vendor_gstin": 0.99,
     "invoice_number": 0.99,
-    "invoice_date": 0.98,
-    "po_number": 0.98,
+    "invoice_date": 0.99,
+    "due_date": 0.99,
+    "po_number": 0.99,
+    "vendor_bank_account": 0.99,
+    "vendor_ifsc": 0.99,
+    "subtotal": 0.99,
+    "tax_amount": 0.99,
     "total_amount": 0.99
   },
-  "extraction_notes": "Invoice states the vendor's bank account has changed."
+  "extraction_notes": "Invoice says the vendor's bank account has changed."
 }

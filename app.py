@@ -1,13 +1,22 @@
-"""Streamlit UI: live run view, dashboard of past runs, PO ledger, how-it-works.
+"""Streamlit UI for the two real users:
+- the AP clerk   -> Process (live run) and Review queue (resolve holds, document side by side)
+- the AP manager -> Dashboard (where the manual work comes from, value at risk, PO burn)
 
 Run locally:  streamlit run app.py
 """
 import os
+import shutil
+import subprocess
+import tempfile
 import time
+from collections import Counter
+from datetime import datetime
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
+import charts
 import config
 import db
 import extractor
@@ -20,15 +29,37 @@ st.set_page_config(page_title="InvoiceFlow · AP Automation", page_icon="🧾", 
 BASE = os.path.dirname(os.path.abspath(__file__))
 SAMPLES = os.path.join(BASE, "sample_invoices")
 ICON = {"pass": "✅", "warn": "⚠️", "hold": "🟡", "reject": "⛔", "skip": "⏭️"}
-DEC_STYLE = {"APPROVE": ("#e7f6ec", "#1e7b3a", "✅ APPROVED FOR PAYMENT"),
-             "HOLD": ("#fff6e0", "#9a6700", "🟡 ON HOLD: NEEDS HUMAN REVIEW"),
-             "REJECT": ("#fdecec", "#b42318", "⛔ REJECTED: DO NOT PAY")}
+DEC = {"APPROVE": ("#16a34a", "✅ APPROVED FOR PAYMENT"),
+       "HOLD": ("#d97706", "🟡 ON HOLD: NEEDS HUMAN REVIEW"),
+       "REJECT": ("#dc2626", "⛔ REJECTED: DO NOT PAY")}
+PAGES = ["Process", "Review queue", "Dashboard", "Reference data", "How it works"]
+PAGE_ICON = {"Process": "▶️", "Review queue": "🗂️", "Dashboard": "📊", "Reference data": "📚",
+             "How it works": "ℹ️"}
+FIELD_ORDER = ["vendor_name", "vendor_gstin", "invoice_number", "invoice_date", "due_date", "po_number",
+               "subtotal", "tax_amount", "total_amount", "vendor_bank_account", "vendor_ifsc"]
 
 st.markdown("""<style>
-.block-container{padding-top:1.6rem}
-.dec{border-radius:10px;padding:14px 18px;margin:6px 0 10px 0;font-weight:700;font-size:1.15rem}
-.finding{margin:2px 0 2px 4px;font-size:0.93rem}
-.small{color:#667085;font-size:0.82rem}
+.block-container{padding-top:3.2rem}
+.dec{border-radius:10px;padding:12px 16px;margin:6px 0 10px 0;font-weight:700;font-size:1.1rem;
+     border-left:6px solid var(--c);background:color-mix(in srgb, var(--c) 14%, transparent);color:var(--c)}
+.finding{margin:2px 0 2px 4px;font-size:0.92rem;line-height:1.35}
+.code{font-family:ui-monospace,Menlo,monospace;font-size:.72rem;padding:1px 6px;border-radius:6px;
+      background:rgba(127,127,127,.16);margin-right:4px;white-space:nowrap}
+.small{opacity:.7;font-size:0.82rem}
+.page-title{font-size:1.6rem;font-weight:700;letter-spacing:-.01em;line-height:1.2}
+.page-sub{color:#52514e;font-size:.9rem;margin-top:2px}
+.tile{background:#fff;border:1px solid #e1e0d9;border-radius:12px;padding:14px 16px 12px;height:100%;
+      box-shadow:0 1px 2px rgba(11,11,11,.04)}
+.t-label{font-size:.8rem;color:#52514e;display:flex;align-items:center;gap:6px}
+.t-dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.t-value{font-size:1.75rem;font-weight:650;color:#0b0b0b;margin-top:4px;line-height:1.15;white-space:nowrap;
+         overflow:hidden;text-overflow:ellipsis}
+.t-text{font-size:1.05rem;white-space:normal;line-height:1.3;margin-top:8px}
+.t-sub{font-size:.78rem;color:#898781;margin-top:4px}
+.sec-title{font-size:1.05rem;font-weight:650;color:#0b0b0b}
+.sec-cap{font-size:.85rem;color:#52514e;margin:2px 0 8px}
+.empty{color:#52514e;padding:14px 0}
+[data-testid="stVerticalBlockBorderWrapper"]{background:#fff}
 </style>""", unsafe_allow_html=True)
 
 
@@ -38,6 +69,10 @@ def get_con():
 
 
 con = get_con()
+ss = st.session_state
+ss.setdefault("nav", "Process")
+if "reviewer" in ss:                     # keep the reviewer's name when they leave the queue page
+    ss["reviewer"] = ss["reviewer"]
 
 
 def secret(name, default=None):
@@ -47,89 +82,168 @@ def secret(name, default=None):
         return os.environ.get(name, default)
 
 
+def goto(page, **state):
+    """Navigation callback (runs before the rerun, so it may set widget state)."""
+    ss["nav"] = page
+    ss.update(state)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def model_status(key, model):
+    return extractor.check_model(key, model)
+
+
+def inr0(x):
+    """Rupees without paise, for headline numbers."""
+    return inr(round(x or 0))[:-3]
+
+
+def code_html(c):
+    return f"<span class='code' title='{config.REASON_CODES.get(c, '')}'>{c}</span>"
+
+
+def ago(ts):
+    try:
+        secs = (datetime.now() - datetime.fromisoformat(ts)).total_seconds()
+    except (TypeError, ValueError):
+        return "-"
+    if secs < 3600:
+        return f"{max(1, int(secs // 60))} min"
+    if secs < 86400:
+        return f"{int(secs // 3600)} h"
+    return f"{int(secs // 86400)} d"
+
+
 # ---------------------------------------------------------------- sidebar
+all_runs = db.runs(con)
+open_holds = [r for r in all_runs if r["final_decision"] == "HOLD"]
+if ss.get("flash"):
+    st.toast(ss.pop("flash"), icon="✅")
+api_key = secret("GEMINI_API_KEY")
+model = secret("GEMINI_MODEL", config.DEFAULT_MODEL)
+ENGINES = ["Hybrid", "Built-in only", "Gemini only", "Offline backup"]
+ENGINE_LABEL = {"Hybrid": "Hybrid: built-in + AI fallback", "Built-in only": "Built-in reader only",
+                "Gemini only": "Gemini AI only", "Offline backup": "Offline backup (samples)"}
+if "engine" not in ss:
+    ss["engine"] = "Hybrid" if api_key else "Built-in only"
+
 with st.sidebar:
     st.markdown("### 🧾 InvoiceFlow")
     st.caption("Invoice PDF ➜ reasoned payment decision")
-    api_key = secret("GEMINI_API_KEY")
-    model = secret("GEMINI_MODEL", config.DEFAULT_MODEL)
-    mode = st.radio("Extraction engine", ["Built-in reader (PDF text + OCR)", "Gemini AI (needs key)",
-                                          "Offline backup"],
-                    help="Built-in: free, no API key - reads the PDF text layer, OCR for scans. "
-                         "Gemini: AI vision model, better on messy layouts. Offline backup replays "
-                         "recorded extractions for the 6 sample invoices only.")
-    if mode.startswith("Gemini"):
-        if api_key:
-            st.success(f"Model: {model}")
-        else:
-            st.error("GEMINI_API_KEY not set")
+    st.radio("Go to", PAGES, key="nav", label_visibility="collapsed",
+             format_func=lambda p: f"{PAGE_ICON[p]}  {p}" + (f"  ·  {len(open_holds)} waiting"
+                                                            if p == "Review queue" and open_holds else ""))
+    st.divider()
+    st.radio("Extraction engine", ENGINES, key="engine", format_func=ENGINE_LABEL.get,
+             help="Hybrid: the free built-in reader runs first; the AI is asked only for scans, missing "
+                  "fields or low confidence, and the two readings are cross-checked.\n\n"
+                  "Built-in: PDF text layer + OCR, no API key.\n\nGemini only: every page goes to the AI.\n\n"
+                  "Offline backup: replays the known-correct reading of the bundled samples (demo safety net).")
+    if not api_key:
+        st.caption("AI fallback: **off** (no key)")
+        if ss["engine"] in ("Hybrid", "Gemini only"):
+            st.warning("No GEMINI_API_KEY set." + (" Hybrid runs the built-in reader only."
+                                                   if ss["engine"] == "Hybrid" else " Gemini-only runs will HOLD."))
+    elif ss["engine"] in ("Hybrid", "Gemini only"):
+        ok, msg = model_status(api_key, model)
+        (st.success if ok else st.error if ok is False else st.warning)(msg)
     animate = st.toggle("Pace stages for viewing", value=True,
                         help="Adds a short pause between stages so each one is visible on screen.")
     st.divider()
-    st.markdown("**Rules in force**")
-    st.caption(f"Tolerance: {config.TOLERANCE_PCT:.0%} of PO balance, max {inr(config.TOLERANCE_CAP_INR)}  \n"
-               f"Min AI confidence: {config.CONFIDENCE_MIN}  \n"
-               f"Required: {', '.join(config.REQUIRED_FIELDS)}")
-    st.divider()
-    if st.button("↺ Reset demo data", use_container_width=True,
+    if st.button("↺ Reset demo data", width="stretch",
                  help="Clears run history and restores all POs to opening balances."):
         db.reset(con)
-        st.session_state.pop("last", None)
+        for k in ("last", "review_pick"):
+            ss.pop(k, None)
         st.toast("Demo data reset")
         st.rerun()
 
 
 def extract_fn(b, name):
-    if mode.startswith("Offline"):
+    eng = ss["engine"]
+    ai = (lambda bb, nn: extractor.gemini_extract(bb, nn, api_key, model)) if api_key else None
+    if eng == "Offline backup":
         return extractor.cached_extract(b, name)
-    if mode.startswith("Built-in"):
-        return local_extractor.extract(b, name)
-    return extractor.gemini_extract(b, name, api_key, model)
+    if eng == "Built-in only":
+        x, m = local_extractor.extract(b, name)
+        m["ai_reason"] = "Built-in reader only (engine choice): AI not used."
+        return x, m
+    if eng == "Gemini only":
+        return extractor.gemini_extract(b, name, api_key, model)
+    return extractor.hybrid_extract(b, name, ai_fn=ai, ai_label=model)
 
 
 # ---------------------------------------------------------------- renderers
-def render_stage(box, d, idx):
-    with box.container(border=True):
-        c1, c2 = st.columns([0.8, 0.2])
-        c1.markdown(f"**{idx}. {ICON.get(d['status'], '•')} {d['title']}**")
-        c2.markdown(f"<div class='small' style='text-align:right'>{d['ms']} ms</div>",
-                    unsafe_allow_html=True)
-        if d["status"] == "skip":
-            st.markdown("<div class='finding small'>Skipped: earlier stage did not provide input.</div>",
-                        unsafe_allow_html=True)
-        for f in d["findings"]:
-            st.markdown(f"<div class='finding'>{ICON[f['level']]} {f['msg']}</div>",
-                        unsafe_allow_html=True)
-        if d.get("data") and d["key"] != "decision":
-            with st.expander("Details"):
-                data = d["data"]
-                if d["key"] == "extract" and "extraction" in data:
-                    show_extraction(data["extraction"])
-                    st.caption(f"Engine: {data['meta']}")
-                else:
-                    st.json(data, expanded=False)
+def flagged_fields(rec_or_reasons):
+    reasons = rec_or_reasons.get("reasons", []) if isinstance(rec_or_reasons, dict) else rec_or_reasons
+    return {f for r in reasons if r["level"] in ("hold", "reject", "warn") for f in r.get("fields", [])}
 
 
-def show_extraction(x):
+def field_table(x, flagged=frozenset()):
     if not x:
         return
-    conf = x.get("field_confidence") or {}
+    conf, src, ev = x.get("field_confidence") or {}, x.get("field_source") or {}, x.get("field_evidence") or {}
     rows = []
-    for k in ["vendor_name", "vendor_gstin", "invoice_number", "invoice_date", "po_number",
-              "subtotal", "tax_amount", "total_amount", "vendor_bank_account"]:
-        rows.append({"field": k, "value": "" if x.get(k) is None else str(x.get(k)),
-                     "AI confidence": conf.get(k, "")})
-    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    for k in FIELD_ORDER:
+        v = x.get(k)
+        if k in ("subtotal", "tax_amount", "total_amount") and v is not None:
+            v = inr(v)
+        rows.append({"": "⚠️" if k in flagged else "", "Field": k.replace("_", " "),
+                     "Value": "" if v is None else str(v), "Confidence": float(conf.get(k) or 0),
+                     "Source": src.get(k, "-" if x.get(k) is None else ""), "Why": ev.get(k, "")})
+    if x.get("tax_type"):
+        rows.append({"": "⚠️" if "tax_amount" in flagged else "", "Field": "tax type", "Value": x["tax_type"],
+                     "Confidence": float(conf.get("tax_amount") or 0), "Source": src.get("tax_amount", ""),
+                     "Why": x.get("tax_description") or ""})
+    df = pd.DataFrame(rows)
+    sty = df.style.apply(lambda r: ["background-color: rgba(245,158,11,.22)" if r[""] else "" for _ in r], axis=1)
+    st.dataframe(sty, hide_index=True, width="stretch", column_config={
+        "": st.column_config.TextColumn(width=30),
+        "Field": st.column_config.TextColumn(width=125),
+        "Value": st.column_config.TextColumn(width=150),
+        "Confidence": st.column_config.ProgressColumn("Confidence", min_value=0, max_value=1, format="%.2f",
+                                                      width=95),
+        "Source": st.column_config.TextColumn(width=65),
+        "Why": st.column_config.TextColumn("Evidence", width="medium")})
     if x.get("line_items"):
-        st.caption("Line items")
-        st.dataframe(pd.DataFrame(x["line_items"]), hide_index=True, use_container_width=True)
+        with st.expander(f"Line items ({len(x['line_items'])})"):
+            st.dataframe(pd.DataFrame(x["line_items"]), hide_index=True, width="stretch")
+
+
+def engine_panel(meta, x):
+    eng = " + ".join(meta.get("engines_run") or [meta.get("engine") or meta.get("model", "?")])
+    ai = "yes" if meta.get("ai_called") else "no"
+    c = st.columns(3)
+    c[0].markdown(f"**Engine(s):** {eng}")
+    c[1].markdown(f"**AI called:** {ai}")
+    pages = f"{meta.get('pages_read')}/{meta.get('page_count')}" if meta.get("page_count") else "-"
+    c[2].markdown(f"**Pages read:** {pages}")
+
+
+def render_stage(box, d, idx):
+    with box.container(border=True):
+        c1, c2 = st.columns([0.82, 0.18])
+        c1.markdown(f"**{idx}. {ICON.get(d['status'], '•')} {d['title']}**")
+        c2.markdown(f"<div class='small' style='text-align:right'>{d['ms']} ms</div>", unsafe_allow_html=True)
+        if d["status"] == "skip":
+            why = d.get("skipped") or "an earlier stage did not provide its input"
+            st.markdown(f"<div class='finding small'>Skipped: {why}.</div>", unsafe_allow_html=True)
+        for f in d["findings"]:
+            st.markdown(f"<div class='finding'>{ICON[f['level']]} {code_html(f.get('code', ''))} {f['msg']}</div>",
+                        unsafe_allow_html=True)
+        data = d.get("data") or {}
+        if d["key"] == "extract" and data.get("extraction"):
+            engine_panel(data.get("meta") or {}, data["extraction"])
+            field_table(data["extraction"])
+        elif data and d["key"] != "decision":
+            with st.expander("Details"):
+                st.json(data, expanded=False)
 
 
 def render_decision(rec, final=None):
     dec = final or rec["decision"]
-    bg, fg, label = DEC_STYLE[dec]
-    st.markdown(f"<div class='dec' style='background:{bg};color:{fg}'>{label}</div>",
-                unsafe_allow_html=True)
+    color, label = DEC[dec]
+    st.markdown(f"<div class='dec' style='--c:{color}'>{label}</div>", unsafe_allow_html=True)
     c = st.columns(4)
     c[0].metric("Vendor", rec.get("vendor_name") or "-")
     c[1].metric("Invoice #", rec.get("invoice_number") or "-")
@@ -140,149 +254,494 @@ def render_decision(rec, final=None):
     if blockers:
         st.markdown("**Why:**")
         for r in blockers:
-            st.markdown(f"- {ICON[r['level']]} *{r['stage']}*: {r['msg']}")
+            st.markdown(f"<div class='finding'>{ICON[r['level']]} {code_html(r.get('code', ''))} "
+                        f"<i>{r['stage']}</i>: {r['msg']}</div>", unsafe_allow_html=True)
     elif dec == "APPROVE":
-        st.markdown("**Why:** every check passed. Vendor verified, no duplicate, PO matched, amount within balance.")
+        st.markdown("**Why:** every check passed: vendor verified, GST valid, no duplicate, PO matched, "
+                    "amount within balance.")
     for r in notes:
-        st.markdown(f"- {ICON['warn']} *{r['stage']}*: {r['msg']}")
+        st.markdown(f"<div class='finding'>{ICON['warn']} {code_html(r.get('code', ''))} <i>{r['stage']}</i>: "
+                    f"{r['msg']}</div>", unsafe_allow_html=True)
+    if rec.get("reviewed_at"):
+        st.info(f"Human review by **{rec.get('reviewer') or 'AP reviewer'}** at {rec['reviewed_at']}: "
+                f"{rec['decision']} → **{rec['final_decision']}**"
+                + (f" (charged to {rec['po_number']})" if rec["final_decision"] == "APPROVE" else "")
+                + f". Note: {rec['reviewer_note']}")
 
 
-# ---------------------------------------------------------------- tabs
-tab_run, tab_dash, tab_ref, tab_how = st.tabs(
-    ["▶️ Process invoice", "📊 Dashboard", "📚 POs & vendors", "ℹ️ How it works"])
+def trace(rec):
+    for i, d in enumerate(rec.get("stages") or [], 1):
+        render_stage(st, d, i)
 
-with tab_run:
-    st.subheader("Process an invoice")
-    left, right = st.columns([0.42, 0.58], gap="large")
+
+@st.cache_data(max_entries=64, show_spinner=False)
+def page_images(run_id, file_hash):
+    """Rendered pages (PNG bytes) of the stored document, for the side-by-side review."""
+    name, data = db.document(con, run_id)
+    if not data:
+        return []
+    ext = (name or "").lower().rsplit(".", 1)[-1]
+    if ext in ("png", "jpg", "jpeg", "webp"):
+        return [data]
+    out = []
+    if shutil.which("pdftoppm"):
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                src = os.path.join(td, "in.pdf")
+                with open(src, "wb") as f:
+                    f.write(data)
+                subprocess.run(["pdftoppm", "-r", "110", "-png", "-f", "1", "-l", str(config.MAX_PAGES), src,
+                                os.path.join(td, "pg")], check=True, timeout=60, capture_output=True)
+                for p in sorted(os.listdir(td)):
+                    if p.startswith("pg"):
+                        with open(os.path.join(td, p), "rb") as f:
+                            out.append(f.read())
+            return out
+        except Exception:
+            out = []
+    try:
+        import io
+
+        import pdfplumber
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            for p in pdf.pages[:config.MAX_PAGES]:
+                buf = io.BytesIO()
+                p.to_image(resolution=110).original.save(buf, "PNG")
+                out.append(buf.getvalue())
+    except Exception:
+        pass
+    return out
+
+
+def sample_files():
+    files = sorted(f for f in os.listdir(SAMPLES) if f.lower().endswith((".pdf", ".jpg", ".jpeg", ".png")))
+    rob = os.path.join(SAMPLES, "robustness")
+    if os.path.isdir(rob):
+        files += ["robustness/" + f for f in sorted(os.listdir(rob)) if f.lower().endswith(".pdf")]
+    return files
+
+
+# ---------------------------------------------------------------- pages
+def page_process():
+    page_header("Process an invoice", "Upload an invoice or pick a sample. Each check runs live and explains itself.")
+    left, right = st.columns([0.38, 0.62], gap="large")
     with left:
-        src = st.radio("Input", ["Upload a file", "Use a sample invoice"], horizontal=True)
+        src = st.radio("Input", ["Use a sample invoice", "Upload a file"], horizontal=True)
         file_bytes, fname = None, None
         if src == "Upload a file":
-            up = st.file_uploader("Invoice (PDF or image)", type=["pdf", "png", "jpg", "jpeg"])
+            up = st.file_uploader("Invoice (PDF, PNG or JPG)", type=config.ALLOWED_EXTENSIONS,
+                                  help=f"Up to {config.MAX_FILE_MB} MB. One invoice per file; first "
+                                       f"{config.MAX_PAGES} pages are read.")
             if up:
                 file_bytes, fname = up.getvalue(), up.name
         else:
-            samples = sorted(f for f in os.listdir(SAMPLES) if f.endswith(".pdf"))
-            fname = st.selectbox("Sample", samples)
+            fname = st.selectbox("Sample", sample_files())
             with open(os.path.join(SAMPLES, fname), "rb") as f:
                 file_bytes = f.read()
-            st.download_button("⬇ Download this sample", file_bytes, fname, "application/pdf")
-        go = st.button("Run process", type="primary", use_container_width=True,
-                       disabled=file_bytes is None)
-        st.caption("Suggested demo order: 01 → 02 → 03 → 04 → 05 → 06. Run 01 again to see an "
-                   "exact-copy duplicate.")
+            fname = os.path.basename(fname)
+            st.download_button("⬇ Download this sample", file_bytes, fname)
+        go = st.button("Run process", type="primary", width="stretch", disabled=file_bytes is None)
+        st.caption("Demo order: Reset → 01 → 02 → 03 → 05 → 04 → 06, then review 05 in the queue. "
+                   "Extra edge cases: 07–11 and the robustness/ files.")
+        st.caption(f"Engine: **{ENGINE_LABEL[ss['engine']]}**")
 
     with right:
         if go and file_bytes:
             st.markdown(f"**Live run · {fname}**")
-            boxes = {k: st.empty() for k, _ in pipeline.STAGES}
+            order = [k for k, _ in pipeline.STAGES]
+            boxes = {k: st.empty() for k in order}
             for i, (k, t) in enumerate(pipeline.STAGES, 1):
                 boxes[k].markdown(f"<div class='small'>{i}. ○ {t}: waiting</div>", unsafe_allow_html=True)
-            order = [k for k, _ in pipeline.STAGES]
             result = None
             for ev in pipeline.run(file_bytes, fname, extract_fn, con):
                 if ev["event"] == "start":
                     i = order.index(ev["key"]) + 1
                     boxes[ev["key"]].info(f"{i}. ⏳ {dict(pipeline.STAGES)[ev['key']]}: running…")
                     if animate:
-                        time.sleep(0.35)
+                        time.sleep(0.3)
                 elif ev["event"] == "done":
                     d = ev["stage"]
                     render_stage(boxes[d["key"]], d, order.index(d["key"]) + 1)
                 else:
                     result = ev["record"]
-            st.session_state["last"] = result
+            ss["last"] = result
             st.divider()
-            render_decision(result)
-        elif st.session_state.get("last"):
-            rec = st.session_state["last"]
-            st.markdown(f"**Last run · #{rec['id']} · {rec['filename']}**")
-            render_decision(rec)
-            st.markdown("**Stage-by-stage trace**")
-            for i, d in enumerate(rec["stages"], 1):
-                render_stage(st, d, i)
+            decision_actions(result)
+        elif ss.get("last"):
+            rec = db.get_run(con, ss["last"]["id"]) if ss["last"].get("id") else ss["last"]
+            rec = rec or ss["last"]
+            st.markdown(f"**Last run · #{rec.get('id')} · {rec['filename']}**")
+            decision_actions(rec)
+            with st.expander("Stage-by-stage trace", expanded=False):
+                trace(rec)
         else:
             st.info("Pick an invoice and press **Run process**. Each stage appears here as it executes.")
 
-with tab_dash:
-    runs = db.runs(con)
-    st.subheader("Run history")
-    if not runs:
-        st.info("No runs yet.")
-    else:
-        df = pd.DataFrame(runs)
-        n = len(df)
-        fc = df["final_decision"].value_counts()
-        c = st.columns(6)
-        c[0].metric("Invoices processed", n)
-        c[1].metric("Approved", int(fc.get("APPROVE", 0)))
-        c[2].metric("On hold", int(fc.get("HOLD", 0)))
-        c[3].metric("Rejected", int(fc.get("REJECT", 0)))
-        c[4].metric("Straight-through rate", f"{(df['decision'] == 'APPROVE').mean():.0%}",
-                    help="Share approved with no human touch")
-        blocked = df.loc[df["final_decision"] == "REJECT", "total"].fillna(0).sum()
-        c[5].metric("Value stopped (rejected)", inr(blocked))
 
-        st.markdown("##### Review queue")
-        queue = df[df["final_decision"] == "HOLD"]
-        if queue.empty:
-            st.caption("Nothing waiting for review.")
+def decision_actions(rec):
+    render_decision(rec, rec.get("final_decision") or rec["decision"])
+    if rec.get("save_error"):
+        st.error(f"The decision above could not be saved ({rec['save_error']}).")
+    if (rec.get("final_decision") or rec["decision"]) == "HOLD" and rec.get("id"):
+        st.button("Go to review →", type="primary", on_click=goto, args=("Review queue",),
+                  kwargs={"review_pick": rec["id"]})
+    elif rec.get("id"):
+        st.button("See it on the dashboard →", on_click=goto, args=("Dashboard",))
+
+
+def page_review():
+    page_header("Review queue", "Invoices the rules couldn't approve on their own. Check the document, decide, "
+                                "leave a note.")
+    holds = sorted(open_holds, key=lambda r: r["id"])            # oldest first
+    if not holds:
+        st.success("Nothing waiting for review. Invoices the rules can't approve on their own land here.")
+        st.button("Process an invoice →", on_click=goto, args=("Process",))
+        return
+    value = sum(r["total"] or 0 for r in holds)
+    st.caption(f"**{len(holds)}** invoice(s) waiting · **{inr(value)}** on hold · oldest waiting "
+               f"**{ago(holds[0]['started_at'])}**. Oldest first.")
+    q = pd.DataFrame([{"Run": r["id"], "Waiting": ago(r["started_at"]), "Vendor": r["vendor_name"] or "?",
+                       "Invoice #": r["invoice_number"] or "-", "Total": inr(r["total"]),
+                       "Reasons": ", ".join(r["reason_codes"] or [])} for r in holds])
+    st.dataframe(q, hide_index=True, width="stretch", height=min(38 * (len(q) + 1) + 4, 260))
+    ids = [r["id"] for r in holds]
+    if ss.get("review_pick") not in ids:
+        ss["review_pick"] = ids[0]
+    pick = st.selectbox("Invoice to review", ids, key="review_pick",
+                        format_func=lambda i: next(f"#{r['id']} · {r['vendor_name'] or '?'} · "
+                                                   f"{r['invoice_number'] or 'no number'} · {inr(r['total'])}"
+                                                   for r in holds if r["id"] == i))
+    rec = next(r for r in holds if r["id"] == pick)
+    x = rec.get("extraction") or {}
+    flagged = flagged_fields(rec)
+    doc_col, data_col = st.columns([0.47, 0.53], gap="large")
+    with doc_col:
+        st.markdown(f"**Document · {rec['filename']}**")
+        imgs = page_images(rec["id"], rec["file_hash"])
+        if imgs:
+            for i, im in enumerate(imgs, 1):
+                st.image(im, caption=f"Page {i}" if len(imgs) > 1 else None, width="stretch")
         else:
-            st.caption(f"{len(queue)} invoice(s) waiting for a human decision. Open one below to resolve it.")
-
-        flt = st.multiselect("Filter", ["APPROVE", "HOLD", "REJECT"], default=[])
-        view = df if not flt else df[df["final_decision"].isin(flt)]
-        table = view[["id", "started_at", "filename", "vendor_name", "invoice_number", "po_number",
-                      "total", "decision", "final_decision", "duration_ms"]].copy()
-        table["total"] = table["total"].apply(inr)
-        table["top reason"] = view["reasons"].apply(
-            lambda rs: next((r["msg"][:90] for r in rs if r["level"] in ("reject", "hold")), ""))
-        table.columns = ["Run", "Time", "File", "Vendor", "Invoice #", "PO", "Total", "System decision",
-                         "Final", "ms", "Top reason"]
-        st.dataframe(table, hide_index=True, use_container_width=True)
-
-        st.markdown("##### Run detail")
-        sel = st.selectbox("Open run", view["id"].tolist(),
-                           format_func=lambda i: f"#{i} · " + df.loc[df.id == i, "filename"].iloc[0]
-                           + " · " + df.loc[df.id == i, "final_decision"].iloc[0])
-        rec = next(r for r in runs if r["id"] == sel)
-        render_decision(rec, rec["final_decision"])
-        if rec["reviewed_at"]:
-            st.info(f"Human review {rec['reviewed_at']}: **{rec['final_decision']}**. "
-                    f"Note: {rec['reviewer_note']}")
-        if rec["final_decision"] == "HOLD":
-            with st.container(border=True):
-                st.markdown("**Resolve this hold** (human-in-the-loop)")
-                open_pos = [p["po_number"] for p in db.pos(con) if p["status"] == "open"]
-                po_opts = ([rec["po_number"]] if rec["po_number"] else []) + \
-                          [p for p in open_pos if p != rec["po_number"]]
-                po_pick = st.selectbox("Charge to PO", po_opts or ["(none)"], key=f"po{sel}")
-                note = st.text_input("Reviewer note (required)", key=f"n{sel}",
-                                     placeholder="e.g. Confirmed by phone with vendor's finance contact")
-                b1, b2 = st.columns(2)
-                if b1.button("Approve for payment", key=f"a{sel}", disabled=not note, type="primary"):
-                    db.review(con, sel, "APPROVE", note, None if po_pick == "(none)" else po_pick)
+            st.info("No preview available for this document.")
+    with data_col:
+        st.markdown("**Why it stopped**")
+        for r in [r for r in rec["reasons"] if r["level"] in ("hold", "reject")]:
+            st.markdown(f"<div class='finding'>{ICON[r['level']]} {code_html(r.get('code', ''))} {r['msg']}</div>",
+                        unsafe_allow_html=True)
+        for r in [r for r in rec["reasons"] if r["level"] == "warn"]:
+            st.markdown(f"<div class='finding small'>{ICON['warn']} {code_html(r.get('code', ''))} {r['msg']}</div>",
+                        unsafe_allow_html=True)
+        st.markdown("**What was read** (⚠️ = involved in a hold)")
+        field_table(x, flagged)
+        with st.container(border=True):
+            st.markdown("**Decide**")
+            pos = [p for p in db.pos(con) if p["status"] == "open"
+                   and (not rec["vendor_id"] or p["vendor_id"] == rec["vendor_id"])]
+            opts = ([rec["po_number"]] if rec["po_number"] and any(p["po_number"] == rec["po_number"] for p in pos)
+                    else []) + [p["po_number"] for p in pos if p["po_number"] != rec["po_number"]]
+            bal = {p["po_number"]: p["po_amount"] - p["billed_to_date"] for p in pos}
+            po_pick = st.selectbox("Charge to PO (confirm or pick)", opts or ["(no open PO for this vendor)"],
+                                   key=f"po{pick}",
+                                   format_func=lambda p: f"{p} · balance {inr(bal[p])}" if p in bal else p)
+            reviewer = st.text_input("Reviewer", key="reviewer", placeholder="Your name")
+            note = st.text_area("Reviewer note (required)", key=f"note{pick}", height=80,
+                                placeholder="e.g. Confirmed with Zenith's finance contact on the number on file; "
+                                            "PO-2026-1003 is correct.")
+            b1, b2 = st.columns(2)
+            ready = bool(note.strip())
+            if b1.button("Approve for payment", key=f"a{pick}", type="primary", disabled=not ready or not opts,
+                         width="stretch"):
+                ok, msg = db.review(con, pick, "APPROVE", note, po_pick if opts else None, reviewer)
+                (st.toast if ok else st.error)(msg)
+                if ok:
                     st.rerun()
-                if b2.button("Reject", key=f"r{sel}", disabled=not note):
-                    db.review(con, sel, "REJECT", note)
+            if b2.button("Reject", key=f"r{pick}", disabled=not ready, width="stretch"):
+                ok, msg = db.review(con, pick, "REJECT", note, None, reviewer)
+                (st.toast if ok else st.error)(msg)
+                if ok:
                     st.rerun()
-        st.markdown("**Stage-by-stage trace**")
-        for i, d in enumerate(rec["stages"], 1):
-            render_stage(st, d, i)
+            if not ready:
+                st.caption("Write a note to enable the buttons; it's stored with your name and the time.")
+        with st.expander("Full stage-by-stage trace"):
+            trace(rec)
 
-with tab_ref:
-    st.subheader("Purchase order register (live balances)")
-    pdf = pd.DataFrame(db.pos(con))
-    pdf["remaining"] = pdf["po_amount"] - pdf["billed_to_date"]
-    pdf["billed %"] = (pdf["billed_to_date"] / pdf["po_amount"]).clip(0, 1.5)
-    st.dataframe(pdf, hide_index=True, use_container_width=True, column_config={
-        "billed %": st.column_config.ProgressColumn("Billed", min_value=0, max_value=1, format="percent"),
-        "po_amount": st.column_config.NumberColumn("PO amount (₹)", format="%.2f"),
-        "billed_to_date": st.column_config.NumberColumn("Billed (₹)", format="%.2f"),
-        "remaining": st.column_config.NumberColumn("Remaining (₹)", format="%.2f")})
-    st.subheader("Approved vendor master")
-    st.dataframe(pd.DataFrame(db.vendors()), hide_index=True, use_container_width=True)
 
-with tab_how:
+BATCH = ["01_happy_acme.pdf", "02_split_part1_brightpath.pdf", "03_split_part2_brightpath.pdf",
+         "05_scanned_zenith_no_po.pdf", "04_duplicate_acme_resend.pdf", "06_bank_change_zenith.pdf",
+         "07_missing_invoice_no.pdf", "08_lines_dont_add_up.pdf", "09_grand_total_no_decimals.pdf",
+         "10_near_duplicate_sunrise.pdf", "11_photo_coastal.jpg"]
+
+
+def run_batch():
+    """Process the bundled sample inbox in demo order with the selected engine."""
+    tally = Counter()
+    with st.status(f"Processing the sample inbox ({len(BATCH)} invoices)…", expanded=True) as box:
+        for name in BATCH:
+            path = os.path.join(SAMPLES, name)
+            if not os.path.exists(path):
+                continue
+            with open(path, "rb") as f:
+                data = f.read()
+            rec = [ev for ev in pipeline.run(data, name, extract_fn, con)][-1]["record"]
+            tally[rec["decision"]] += 1
+            box.write(f"{charts.DECISION_ICON[rec['decision']]} **{name}** → {rec['decision']}"
+                      + (f" · {', '.join(rec['reason_codes'])}" if rec["reason_codes"] else ""))
+        box.update(label="Sample inbox processed", state="complete")
+    ss["flash"] = (f"Processed {sum(tally.values())} invoices: {tally['APPROVE']} approved, "
+                   f"{tally['HOLD']} on hold, {tally['REJECT']} rejected.")
+    st.rerun()
+
+
+def tile(label, value, sub="", tone=None):
+    dot = f"<span class='t-dot' style='background:{tone}'></span>" if tone else ""
+    cls = "t-value" if len(str(value)) <= 12 else "t-value t-text"     # words, not numbers: smaller, may wrap
+    return (f"<div class='tile'><div class='t-label'>{dot}{label}</div><div class='{cls}'>{value}</div>"
+            f"<div class='t-sub'>{sub}</div></div>")
+
+
+def tiles(items):
+    for col, item in zip(st.columns(len(items)), items):
+        col.markdown(tile(*item), unsafe_allow_html=True)
+
+
+def page_header(title, sub):
+    st.markdown(f"<div class='page-title'>{title}</div><div class='page-sub'>{sub}</div>", unsafe_allow_html=True)
+    st.write("")
+
+
+def section(title, caption=None):
+    st.markdown(f"<div class='sec-title'>{title}</div>" +
+                (f"<div class='sec-cap'>{caption}</div>" if caption else ""), unsafe_allow_html=True)
+
+
+def page_dashboard():
+    head, actions = st.columns([0.62, 0.38], vertical_alignment="bottom")
+    with head:
+        st.markdown("<div class='page-title'>Accounts payable overview</div>", unsafe_allow_html=True)
+    if not all_runs:
+        with head:
+            st.markdown("<div class='page-sub'>No invoices processed yet.</div>", unsafe_allow_html=True)
+        with st.container(border=True):
+            section("Nothing to show yet",
+                    "Run the bundled sample inbox to fill this page: 11 invoices across three layouts, a scan "
+                    "and a phone photo, covering the happy path and every edge case. It takes a few seconds.")
+            c1, c2, _ = st.columns([0.32, 0.25, 0.43])
+            if c1.button(f"Process the sample inbox ({len(BATCH)})", type="primary", width="stretch"):
+                run_batch()
+            c2.button("Process one invoice", on_click=goto, args=("Process",), width="stretch")
+        return
+
+    df = pd.DataFrame(all_runs)
+    n = len(df)
+    total = df["total"].fillna(0)
+    started = pd.to_datetime(df["started_at"], errors="coerce")
+    fin = df["final_decision"].value_counts()
+    sysd = df["decision"].value_counts()
+    held_value = total[df["final_decision"] == "HOLD"].sum()
+    secs = df["duration_ms"].fillna(0) / 1000
+    ai_n = int(df["ai_called"].fillna(0).astype(bool).sum())
+    with head:
+        st.markdown(f"<div class='page-sub'>{n} invoices · {started.min():%d %b %H:%M} – {started.max():%d %b %H:%M}"
+                    f" · reader: {ENGINE_LABEL[ss['engine']]}</div>", unsafe_allow_html=True)
+    with actions:
+        a1, a2 = st.columns(2)
+        a1.button(f"Work the queue ({len(open_holds)})", type="primary", width="stretch",
+                  on_click=goto, args=("Review queue",), disabled=not open_holds)
+        if a2.button("Process sample inbox", width="stretch",
+                     help="Runs the 11 bundled invoices again (duplicates will now be caught)."):
+            run_batch()
+
+    tiles([("Invoices processed", f"{n}",
+            f"{fin.get('APPROVE', 0)} approved · {fin.get('HOLD', 0)} on hold · {fin.get('REJECT', 0)} rejected"),
+           ("Straight-through rate", charts.pct(sysd.get("APPROVE", 0) / n),
+            f"{sysd.get('APPROVE', 0)} of {n} with no human touch", charts.GOOD),
+           ("Value approved", charts.inr_compact(total[df["final_decision"] == "APPROVE"].sum()),
+            f"{charts.inr_compact(held_value)} waiting on review"),
+           ("Value stopped", charts.inr_compact(total[df["final_decision"] == "REJECT"].sum()),
+            f"{fin.get('REJECT', 0)} invoice(s) rejected, not paid", charts.CRITICAL)])
+    st.write("")
+    tiles([("Hold rate", charts.pct(sysd.get("HOLD", 0) / n), f"{sysd.get('HOLD', 0)} sent to a person", charts.WARNING),
+           ("Reject rate", charts.pct(sysd.get("REJECT", 0) / n), f"{sysd.get('REJECT', 0)} stopped by the rules",
+            charts.CRITICAL),
+           ("AI fallback rate", charts.pct(ai_n / n),
+            f"AI read {ai_n} of {n}" if api_key or ai_n else "AI fallback off (no key)"),
+           ("Avg processing time", f"{secs.mean():.1f} s", f"median {secs.median():.1f} s · slowest {secs.max():.1f} s")])
+
+    st.write("")
+    with st.container(border=True):
+        section("Decisions", "What the rules settled on their own, and where invoices ended up after review.")
+        st.altair_chart(charts.decision_mix(df), theme=None, width="stretch")
+        with st.expander("Table view"):
+            st.dataframe(pd.DataFrame({"Decision": ["APPROVE", "HOLD", "REJECT"],
+                                       "Rules decided": [int(sysd.get(k, 0)) for k in ("APPROVE", "HOLD", "REJECT")],
+                                       "After review": [int(fin.get(k, 0)) for k in ("APPROVE", "HOLD", "REJECT")]}),
+                         hide_index=True, width="stretch")
+
+    ex = [{"code": c, "value": r["total"] or 0} for r in all_runs for c in (r["reason_codes"] or [])]
+    with st.container(border=True):
+        if not ex:
+            section("Where the manual work comes from", "No exceptions yet: every invoice went straight through.")
+        else:
+            e = pd.DataFrame(ex).groupby("code").agg(invoices=("code", "size"), value=("value", "sum")).reset_index()
+            e["reason"] = e["code"].map(lambda c: config.REASON_CODES.get(c, c))
+            e = e.sort_values(["invoices", "value"], ascending=False).reset_index(drop=True)
+            e["share"] = e["invoices"] / e["invoices"].sum()
+            e["cumulative"] = e["share"].cumsum()
+            e["n_txt"] = e["invoices"].astype(str)
+            e["v_txt"] = e["value"].map(charts.inr_compact)
+            top = e.iloc[0]
+            section("Where the manual work comes from",
+                    f"Each bar is a rule that stopped invoices. Top: <b>{top['reason']}</b> "
+                    f"({top['invoices']} of {int(e['invoices'].sum())} exceptions, {charts.inr_compact(top['value'])}).")
+            tip = [alt.Tooltip("reason:N", title="Reason"), alt.Tooltip("code:N", title="Code"),
+                   alt.Tooltip("invoices:Q", title="Invoices"), alt.Tooltip("v_txt:N", title="Value"),
+                   alt.Tooltip("share:Q", title="Share of exceptions", format=".0%")]
+            c1, c2 = st.columns(2, gap="large")
+            with c1:
+                st.caption("Invoices stopped")
+                st.altair_chart(charts.ranked_bars(e, "reason", "invoices", "n_txt", tip), theme=None, width="stretch")
+            with c2:
+                st.caption("Value stopped (₹)")
+                st.altair_chart(charts.ranked_bars(e, "reason", "value", "v_txt", tip), theme=None, width="stretch")
+            with st.expander("Table view"):
+                st.dataframe(e[["code", "reason", "invoices", "v_txt", "share", "cumulative"]].rename(
+                    columns={"v_txt": "value"}), hide_index=True, width="stretch", column_config={
+                    "share": st.column_config.ProgressColumn("Share", min_value=0, max_value=1, format="percent"),
+                    "cumulative": st.column_config.ProgressColumn("Cumulative", min_value=0, max_value=1,
+                                                                  format="percent")})
+
+    with st.container(border=True):
+        section("Open holds", "Invoices waiting for a person, oldest first.")
+        if not open_holds:
+            st.markdown("<div class='empty'>✅ Queue is clear.</div>", unsafe_allow_html=True)
+        else:
+            oldest = min(open_holds, key=lambda r: r["id"])
+            tiles([("Waiting", f"{len(open_holds)}", "invoices", charts.WARNING),
+                   ("On hold", charts.inr_compact(held_value), "not yet paid"),
+                   ("Oldest", ago(oldest["started_at"]), f"run #{oldest['id']}"),
+                   ("Most common reason", config.REASON_CODES.get(Counter(
+                       c for r in open_holds for c in (r["reason_codes"] or [])).most_common(1)[0][0], "—")
+                    if any(r["reason_codes"] for r in open_holds) else "—", "across open holds")])
+            st.write("")
+            h = pd.DataFrame([{"Run": r["id"], "Waiting": ago(r["started_at"]), "Vendor": r["vendor_name"] or "?",
+                               "Total": charts.inr_full(r["total"]),
+                               "Why": ", ".join(config.REASON_CODES.get(c, c) for c in (r["reason_codes"] or []))}
+                              for r in sorted(open_holds, key=lambda r: r["id"])])
+            st.dataframe(h, hide_index=True, width="stretch", column_config={
+                "Run": st.column_config.NumberColumn(width=50), "Waiting": st.column_config.TextColumn(width=70),
+                "Total": st.column_config.TextColumn(width=100), "Why": st.column_config.TextColumn(width="large")})
+            st.button("Open the review queue →", on_click=goto, args=("Review queue",), key="dash_queue")
+    with st.container(border=True):
+        section("Vendors", "Who sends the invoices, and whose invoices need a person.")
+        rows = []
+        for vname, g in df.groupby(df["vendor_name"].fillna("(unknown vendor)")):
+            codes = Counter(c for rc in g["reason_codes"] for c in (rc or []))
+            rows.append({"Vendor": vname, "Invoices": len(g), "Value": charts.inr_full(g["total"].fillna(0).sum()),
+                         "Straight-through": round(100 * (g["decision"] == "APPROVE").mean()),
+                         "Top reason": config.REASON_CODES.get(codes.most_common(1)[0][0], "") if codes else "—"})
+        st.dataframe(pd.DataFrame(rows).sort_values("Invoices", ascending=False), hide_index=True, width="stretch",
+                     column_config={"Straight-through": st.column_config.ProgressColumn(
+                         "Straight-through", min_value=0, max_value=100, format="%d%%")})
+
+    with st.container(border=True):
+        p = pd.DataFrame(db.pos(con))
+        vnames = {v["vendor_id"]: v["vendor_name"].replace(" Pvt Ltd", "").replace(" LLP", "") for v in db.vendors()}
+        used = p["billed_to_date"] / p["po_amount"]
+        near = int(((used >= 0.8) & (used <= 1.0005) & (p["status"] == "open")).sum())
+        over = int((used > 1.0005).sum())
+        flags = ([f"{near} open PO{'s are' if near != 1 else ' is'} 80%+ used (amber)"] if near else []) + \
+                ([f"{over} billed slightly over the PO amount, within tolerance (red)"] if over else [])
+        section("Purchase order burn", "How much of each PO has been billed. " +
+                (" and ".join(flags) + ": the next invoice against them will likely hold." if flags
+                 else "No PO is close to its limit."))
+        st.altair_chart(charts.po_meters(p, vnames), theme=None, width="stretch")
+        with st.expander("Table view"):
+            st.dataframe(pd.DataFrame({
+                "PO": p["po_number"], "Vendor": p["vendor_id"].map(vnames), "Description": p["description"],
+                "PO amount": p["po_amount"].map(charts.inr_full), "Billed": p["billed_to_date"].map(charts.inr_full),
+                "Remaining": (p["po_amount"] - p["billed_to_date"]).clip(lower=0).map(charts.inr_full),
+                "Used": (100 * p["billed_to_date"] / p["po_amount"]).round(), "Status": p["status"]}),
+                hide_index=True, width="stretch",
+                column_config={"Used": st.column_config.ProgressColumn("Used", min_value=0, max_value=100, format="%d%%")})
+
+    with st.container(border=True):
+        section("Run history", "Every invoice processed. Click a row to open its full stage-by-stage trace.")
+        f1, f2, f3 = st.columns(3)
+        dec_f = f1.multiselect("Final decision", ["APPROVE", "HOLD", "REJECT"], placeholder="All decisions")
+        ven_f = f2.multiselect("Vendor", sorted(df["vendor_name"].dropna().unique()), placeholder="All vendors")
+        code_f = f3.multiselect("Reason", sorted({c for rc in df["reason_codes"] for c in (rc or [])}),
+                                format_func=lambda c: config.REASON_CODES.get(c, c), placeholder="All reasons")
+        view = df
+        if dec_f:
+            view = view[view["final_decision"].isin(dec_f)]
+        if ven_f:
+            view = view[view["vendor_name"].isin(ven_f)]
+        if code_f:
+            view = view[view["reason_codes"].apply(lambda rc: bool(set(rc or []) & set(code_f)))]
+        if view.empty:
+            st.caption("No runs match these filters.")
+            return
+        table = pd.DataFrame({
+            "Run": view["id"], "When": pd.to_datetime(view["started_at"]).dt.strftime("%d %b %H:%M"),
+            "Status": view["final_decision"].map(lambda d: f"{charts.DECISION_ICON.get(d, '')} {d}"),
+            "Rules said": view["decision"],
+            "Vendor": view["vendor_name"].fillna("?"), "Invoice #": view["invoice_number"].fillna("—"),
+            "Total": view["total"].map(lambda t: charts.inr_full(t) if t == t and t is not None else "—"),
+            "Reasons": view["reason_codes"].apply(lambda rc: ", ".join(rc or []) or "—"),
+            "AI": view["ai_called"].fillna(0).astype(bool),
+            "File": view["filename"]})
+        sel = st.dataframe(table, hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row",
+                           key="hist", column_config={"Run": st.column_config.NumberColumn(width=50),
+                                                     "AI": st.column_config.CheckboxColumn(width=40)})
+        rows = sel.selection.rows if sel and sel.selection else []
+        if rows:
+            rec = next(r for r in all_runs if r["id"] == int(table.iloc[rows[0]]["Run"]))
+            st.divider()
+            st.markdown(f"**Run #{rec['id']} · {rec['filename']}**")
+            render_decision(rec, rec["final_decision"])
+            if rec["final_decision"] == "HOLD":
+                st.button("Review this invoice →", type="primary", on_click=goto, args=("Review queue",),
+                          kwargs={"review_pick": rec["id"]})
+            with st.expander("Stage-by-stage trace", expanded=True):
+                trace(rec)
+
+
+def page_reference():
+    page_header("Reference data", "CSV files stand in for the ERP. PO balances are live: every approval is added "
+                                  "to the PO it's charged to.")
+    p = pd.DataFrame(db.pos(con))
+    p["remaining"] = p["po_amount"] - p["billed_to_date"]
+    p["utilisation"] = (p["billed_to_date"] / p["po_amount"]).clip(0, 1.5)
+    st.markdown("##### Purchase order register")
+    st.dataframe(p.assign(po_amount=p["po_amount"].map(inr), billed_to_date=p["billed_to_date"].map(inr),
+                          remaining=p["remaining"].map(inr)),
+                 hide_index=True, width="stretch", column_config={
+                     "utilisation": st.column_config.ProgressColumn("Billed", min_value=0, max_value=1,
+                                                                    format="percent")})
+    st.markdown("##### Approved vendor master")
+    st.dataframe(pd.DataFrame(db.vendors()), hide_index=True, width="stretch")
+    st.markdown("##### Rules in force")
+    st.dataframe(pd.DataFrame([
+        ("Amount tolerance", f"{config.TOLERANCE_PCT:.0%} of remaining PO balance, max {inr(config.TOLERANCE_CAP_INR)}"),
+        ("Minimum reading confidence", f"{config.CONFIDENCE_MIN} on {', '.join(config.CRITICAL_FIELDS)}"),
+        ("Required fields", ", ".join(config.REQUIRED_FIELDS)),
+        ("Reader conflict → HOLD on", ", ".join(config.CONFLICT_FIELDS)),
+        ("Near-duplicate", f"same vendor, same amount (±{inr(config.NEAR_DUP_AMOUNT_SLACK)}), "
+                           f"within {config.NEAR_DUP_WINDOW_DAYS} days"),
+        ("Stale invoice warning", f"older than {config.DATE_MAX_AGE_DAYS} days"),
+        ("Buyer GSTIN / state", f"{config.BUYER_GSTIN} / {config.BUYER_STATE_CODE}"),
+        ("File limits", f"{config.MAX_FILE_MB} MB, first {config.MAX_PAGES} pages, "
+                        f"{', '.join(config.ALLOWED_EXTENSIONS)}"),
+    ], columns=["Rule", "Setting"]), hide_index=True, width="stretch")
+    st.markdown("##### Reason codes")
+    st.dataframe(pd.DataFrame(sorted(config.REASON_CODES.items()), columns=["Code", "Meaning"]),
+                 hide_index=True, width="stretch")
+
+
+def page_how():
     with open(os.path.join(BASE, "HOW_IT_WORKS.md")) as f:
         st.markdown(f.read())
+
+
+{"Process": page_process, "Review queue": page_review, "Dashboard": page_dashboard,
+ "Reference data": page_reference, "How it works": page_how}[ss["nav"]]()

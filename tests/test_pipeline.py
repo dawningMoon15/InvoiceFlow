@@ -1,68 +1,108 @@
-"""Runs the full demo script in order and checks each decision.
+"""Runs the full demo script in order and checks each decision and its reason codes.
 
-Run:  python tests/test_pipeline.py
-Uses the offline extraction cache, so no API key is needed.
+Run:  python tests/test_pipeline.py             (offline backup - no API key, no OCR needed)
+      python tests/test_pipeline.py --local     (same sequence through the built-in reader)
 """
-import json
 import os
 import sys
 import tempfile
+from datetime import date
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import db  # noqa: E402
 import extractor  # noqa: E402
+import local_extractor  # noqa: E402
 import pipeline  # noqa: E402
 
+TODAY = date(2026, 12, 3)          # pin "today" so date rules don't drift as the calendar moves
+
+# (file, expected decision, reason codes that must be present)
 EXPECTED = [
-    ("01_happy_acme.pdf", "APPROVE"),
-    ("02_split_part1_brightpath.pdf", "APPROVE"),
-    ("03_split_part2_brightpath.pdf", "HOLD"),      # over-bills remaining PO balance
-    ("04_duplicate_acme_resend.pdf", "REJECT"),     # same invoice no., different layout
-    ("05_scanned_zenith_no_po.pdf", "HOLD"),        # PO inferred -> human confirms
-    ("06_bank_change_zenith.pdf", "HOLD"),          # bank account changed
-    ("01_happy_acme.pdf", "REJECT"),                # identical file re-uploaded
+    ("01_happy_acme.pdf", "APPROVE", []),
+    ("02_split_part1_brightpath.pdf", "APPROVE", []),
+    ("03_split_part2_brightpath.pdf", "HOLD", ["OVER_PO_BALANCE"]),
+    ("05_scanned_zenith_no_po.pdf", "HOLD", ["PO_INFERRED", "TAX_TYPE_MISMATCH"]),
+    ("04_duplicate_acme_resend.pdf", "REJECT", ["DUP_INVOICE_KEY", "TAX_TYPE_MISMATCH"]),
+    ("06_bank_change_zenith.pdf", "HOLD", ["BANK_MISMATCH"]),
+    ("01_happy_acme.pdf", "REJECT", ["DUP_FILE"]),                    # identical file re-uploaded
+    ("07_missing_invoice_no.pdf", "HOLD", ["MISSING_FIELD"]),
+    ("08_lines_dont_add_up.pdf", "HOLD", ["MATH_MISMATCH"]),
+    ("09_grand_total_no_decimals.pdf", "APPROVE", []),
+    ("10_near_duplicate_sunrise.pdf", "HOLD", ["NEAR_DUPLICATE"]),
+    ("11_photo_coastal.jpg", "APPROVE", []),
 ]
 
 
-def run_one(con, name, extract=extractor.cached_extract):
-    with open(os.path.join(ROOT, "sample_invoices", name), "rb") as f:
+def run_one(con, name, extract=extractor.cached_extract, folder="sample_invoices"):
+    with open(os.path.join(ROOT, folder, name), "rb") as f:
         b = f.read()
-    events = list(pipeline.run(b, name, extract, con))
+    events = list(pipeline.run(b, name, extract, con, today=TODAY))
     return events[-1]["record"]
 
 
-def main():
-    tmp = tempfile.mktemp(suffix=".db")
+def check(label, ok):
+    print(f"[{'OK ' if ok else 'FAIL'}] {label}")
+    return ok
+
+
+def main(local=False):
+    engine = local_extractor.extract if local else extractor.cached_extract
+    fd, tmp = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
     con = db.connect(tmp)
     ok = True
-    for name, want in EXPECTED:
-        rec = run_one(con, name)
-        mark = "OK " if rec["decision"] == want else "FAIL"
-        ok &= rec["decision"] == want
-        print(f"[{mark}] {name:34s} -> {rec['decision']:7s} (want {want})")
-        for r in rec["reasons"]:
-            print(f"        {r['level']:6s} {r['stage']}: {r['msg']}")
+    for name, want, codes in EXPECTED:
+        rec = run_one(con, name, engine)
+        good = rec["decision"] == want and all(c in rec["reason_codes"] for c in codes)
+        ok &= check(f"{name:34s} -> {rec['decision']:7s} (want {want}) codes={rec['reason_codes']}", good)
+        if not good:
+            for r in rec["reasons"]:
+                print(f"        {r['level']:6s} {r['code']:18s} {r['stage']}: {r['msg']}")
 
-    # Edge: extraction service fails -> HOLD, not crash
+    # Extraction service fails -> HOLD, not crash
     def boom(b, n):
         raise extractor.ExtractionError("HTTP 503: model overloaded")
     rec = run_one(con, "02_split_part1_brightpath.pdf", boom)
-    print(f"[{'OK ' if rec['decision'] == 'HOLD' else 'FAIL'}] AI outage -> {rec['decision']}")
-    ok &= rec["decision"] == "HOLD"
+    ok &= check(f"AI outage -> {rec['decision']} {rec['reason_codes']}",
+                rec["decision"] == "HOLD" and "EXTRACTION_FAILED" in rec["reason_codes"])
+
+    # A stage that throws -> STAGE_ERROR HOLD, run still saved
+    def weird(b, n):
+        x, m = extractor.cached_extract(b, "09_grand_total_no_decimals.pdf")
+        x["line_items"] = [{"description": "bad", "quantity": "ten", "unit_price": 5, "amount": 50}]
+        return x, m
+    fd2, tmp2 = tempfile.mkstemp(suffix=".db")
+    os.close(fd2)
+    con2 = db.connect(tmp2)
+    rec = run_one(con2, "09_grand_total_no_decimals.pdf", weird)
+    saved = db.get_run(con2, rec["id"]) if rec["id"] else None
+    ok &= check(f"stage exception -> {rec['decision']} {rec['reason_codes']} saved as run #{rec['id']}",
+                rec["decision"] == "HOLD" and "STAGE_ERROR" in rec["reason_codes"] and saved is not None)
+    con2.close()
+    os.remove(tmp2)
 
     # Human review: approve the scanned invoice with the inferred PO
     scanned = next(r for r in db.runs(con) if r["filename"].startswith("05"))
-    db.review(con, scanned["id"], "APPROVE", "Confirmed with Zenith: PO-2026-1003")
+    good, msg = db.review(con, scanned["id"], "APPROVE", "Confirmed with Zenith: PO-2026-1003", "PO-2026-1003",
+                          reviewer="Test reviewer")
     po = db.get_po(con, "PO-2026-1003")
-    print(f"[{'OK ' if po['status'] == 'closed' else 'FAIL'}] review approve -> PO-1003 billed "
-          f"{po['billed_to_date']}, status {po['status']}")
-    ok &= po["status"] == "closed"
-    print(json.dumps([dict(p) for p in db.pos(con)], indent=0)[:600])
+    after = db.get_run(con, scanned["id"])
+    ok &= check(f"review approve -> {msg} PO-1003 billed {po['billed_to_date']:.0f}, {po['status']}; "
+                f"before={after['decision']} after={after['final_decision']} by {after['reviewer']}",
+                good and po["status"] == "closed" and after["decision"] == "HOLD"
+                and after["final_decision"] == "APPROVE" and after["reviewer"] == "Test reviewer")
+
+    # Review guards: no note, PO of another vendor
+    hold = next(r for r in db.runs(con) if r["final_decision"] == "HOLD" and r["vendor_id"] == "V002")
+    g1, _ = db.review(con, hold["id"], "APPROVE", "", "PO-2026-1002")
+    g2, m2 = db.review(con, hold["id"], "APPROVE", "ok", "PO-2026-1001")
+    ok &= check(f"review guards (empty note / other vendor's PO refused): {m2}", not g1 and not g2)
+
     os.remove(tmp)
     print("\nALL PASSED" if ok else "\nSOME FAILED")
-    sys.exit(0 if ok else 1)
+    return ok
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(0 if main(local="--local" in sys.argv) else 1)

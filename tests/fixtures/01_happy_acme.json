@@ -1,11 +1,11 @@
 {
   "vendor_name": "Acme Office Supplies Pvt Ltd",
-  "vendor_gstin": "27AABCA1234F1Z5",
+  "vendor_gstin": "27AABCA1234F1Z9",
   "vendor_bank_account": "50100234564521",
   "vendor_ifsc": "HDFC0001234",
   "invoice_number": "INV-A-7781",
-  "invoice_date": "03-Nov-2026",
-  "due_date": "03-Dec-2026",
+  "invoice_date": "2026-11-03",
+  "due_date": "2026-12-03",
   "po_number": "PO-2026-1001",
   "currency": "INR",
   "line_items": [
@@ -29,15 +29,23 @@
     }
   ],
   "subtotal": 100500,
-  "tax_amount": 18090,
+  "tax_amount": 18090.0,
   "tax_description": "IGST @ 18%",
-  "total_amount": 118590,
+  "tax_type": "IGST",
+  "total_amount": 118590.0,
   "is_scanned": false,
+  "is_invoice": true,
   "field_confidence": {
     "vendor_name": 0.99,
+    "vendor_gstin": 0.99,
     "invoice_number": 0.99,
-    "invoice_date": 0.98,
-    "po_number": 0.98,
+    "invoice_date": 0.99,
+    "due_date": 0.99,
+    "po_number": 0.99,
+    "vendor_bank_account": 0.99,
+    "vendor_ifsc": 0.99,
+    "subtotal": 0.99,
+    "tax_amount": 0.99,
     "total_amount": 0.99
   },
   "extraction_notes": "Clean digital invoice."

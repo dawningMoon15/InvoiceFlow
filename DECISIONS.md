@@ -1,0 +1,135 @@
+# Design decisions
+
+Each entry: **Decision** · **Why** · **Rejected** · **Trade-off**.
+
+### 1. Readers produce fields; rules decide
+- **Decision:** Extraction only outputs fields + confidence + evidence; every APPROVE/HOLD/REJECT comes from deterministic rules in `config.py` / `pipeline.py`.
+- **Why:** Same input → same decision, every decision explainable and auditable; AP controls must be reproducible.
+- **Rejected:** Letting the LLM judge "should we pay this?".
+- **Trade-off:** Rules must be written for each situation; a novel fraud pattern isn't caught until someone writes its rule.
+
+### 2. Hybrid extraction: built-in first, AI only when needed
+- **Decision:** Run the free layout-aware reader; call Gemini only if the document is a scan/photo, a required field is missing, or a critical field's confidence < 0.75.
+- **Why:** Most digital invoices are read perfectly in ~10 ms for free; the AI is spent where it adds value (messy minority).
+- **Rejected:** AI for every invoice (slow, rate-limited, can hallucinate silently); built-in only (brittle on unusual scans).
+- **Trade-off:** A confidently-wrong built-in read on a clean PDF never gets a second opinion; mitigated by arithmetic, checksum and master-data checks downstream.
+
+### 3. Field-by-field merge with conflict = HOLD
+- **Decision:** Agree → confidence max+0.05 (source "both"); one found it → that one; disagree on invoice no./total/PO/bank a/c/GSTIN → confidence 0.5 + `ENGINE_CONFLICT` HOLD; other fields → higher-confidence value, capped at 0.7.
+- **Why:** Two independent readers agreeing is strong evidence; disagreement on money or identity is exactly where silent errors cost money.
+- **Rejected:** "Trust the AI" or "trust whoever is more confident".
+- **Trade-off:** More holds on genuinely ambiguous scans; that's the intended cost.
+
+### 4. AI self-reported confidence capped at 0.90
+- **Decision:** Gemini's per-field confidence is capped at `AI_CONFIDENCE_CAP`.
+- **Why:** LLM self-confidence isn't calibrated; one engine alone should never look as sure as two that agree.
+- **Rejected:** Using the model's number as-is.
+- **Trade-off:** An AI-only field can never be "very high" confidence even when it's right.
+
+### 5. Layout-aware label→value reading instead of line regexes
+- **Decision:** Word boxes (pdfplumber / Tesseract TSV) → find label synonyms (config) → nearest value right or below with the right type pattern.
+- **Why:** Invoices are spatial key–value documents; the old line regexes only worked on the layouts they were written for.
+- **Rejected:** More regexes; a trained layout model (LayoutLM etc. — heavy, not free to host).
+- **Trade-off:** Synonym lists need maintenance; unusual labels ("Consideration payable") are missed until added.
+
+### 6. Confidence from evidence, not constants
+- **Decision:** 0.55 for a correctly-shaped value, +0.40 label on the same line (+0.32 below), ×mean OCR word confidence for scans, −0.30 if the GSTIN checksum fails, +0.04 when subtotal+tax=total.
+- **Why:** The `CONFIDENCE_MIN` gate is meaningless if every digital value scores 0.97.
+- **Rejected:** Fixed per-source constants (old 0.97 / 0.80).
+- **Trade-off:** Weights are hand-set, not learned; they'd need calibrating on real invoices.
+
+### 7. Vendor identity from GSTIN → master, not "first line"
+- **Decision:** Valid GSTIN → name from the vendor master (also via the PAN inside the GSTIN); else fuzzy match of the header block; else largest header text (unknown vendor).
+- **Why:** A GSTIN is a unique, checksummed ID; the first text line is often "TAX INVOICE" or a logo caption.
+- **Rejected:** First line of text.
+- **Trade-off:** The reader depends on master data; an unknown vendor's name is a best guess (but unknown vendors are rejected anyway).
+
+### 8. OCR repair only when a checksum or fixed format confirms it
+- **Decision:** GSTIN/IFSC characters in the wrong class are swapped (O↔0, I↔1…) by position; for ambiguous positions the GSTIN checksum must pick exactly one candidate.
+- **Why:** Recovers real OCR errors (seen on samples 05 and 11) without inventing data.
+- **Rejected:** Free-form "closest valid" correction.
+- **Trade-off:** Only fixes single-class swaps; anything else becomes `GSTIN_INVALID` HOLD.
+
+### 9. Duplicate key folds OCR confusions (O→0, I/L→1, S→5, B→8)
+- **Decision:** `invoice_key()` normalises both the new and stored invoice numbers the same way.
+- **Why:** A scanned re-send reading "INV-A-778I" must still match "INV-A-7781".
+- **Rejected:** Exact string match (misses OCR'd duplicates); fuzzy edit distance (flags genuinely sequential numbers like …0451/…0457).
+- **Trade-off:** Two real invoices differing only by S vs 5 would collide → false REJECT; judged rare and visible in the trace.
+
+### 10. Near-duplicate = same vendor + same total (±₹1) within 45 days, different number → HOLD
+- **Decision:** `NEAR_DUPLICATE` HOLD, using invoice dates.
+- **Why:** Re-billing the same supply under a new number defeats exact-key checks.
+- **Rejected:** REJECT (recurring retainers legitimately repeat the amount); no check.
+- **Trade-off:** Monthly fixed-fee vendors will hold every month within the window; a per-vendor allow-list is the next step.
+
+### 11. GST controls: checksum, PAN vs master, tax type
+- **Decision:** `GSTIN_INVALID`, `GSTIN_MISMATCH` (same PAN, other state), `PAN_MISMATCH` (other entity), `TAX_TYPE_MISMATCH` (IGST across states, CGST+SGST within) — all HOLD.
+- **Why:** Wrong tax type or GSTIN means the buyer can lose input tax credit; these are standard Indian AP checks.
+- **Rejected:** Only checking the GST rate.
+- **Trade-off:** Assumes place of supply = vendor's state vs ours; services with a different place-of-supply rule would need an override.
+
+### 12. Fixed the sample data instead of weakening the rules
+- **Decision:** Corrected all vendor/buyer GSTIN check digits and made BrightPath (Karnataka→Karnataka) charge CGST+SGST; regenerated 01–06 with the same names and outcomes. 04/05 keep their (incorrect) CGST+SGST on purpose.
+- **Why:** The original sample GSTINs all failed the official checksum and 02/03 charged IGST intra-state, so real controls would have held the "happy path".
+- **Rejected:** Downgrading GSTIN/tax-type checks to warnings.
+- **Trade-off:** The PDFs' bytes changed (old versions kept outside the repo); the demo script is unchanged.
+
+### 13. Line-level arithmetic, then lines→subtotal→+tax→total
+- **Decision:** Each check with ₹1 slack (line rounding: max(₹1, 1 paisa × qty)); any failure → `MATH_MISMATCH` HOLD.
+- **Why:** Padding and typo'd subtotals are common and cheap to catch.
+- **Rejected:** Total-only check.
+- **Trade-off:** Discounts/round-off lines not modelled yet would cause holds.
+
+### 14. Date anomalies are warnings, not holds
+- **Decision:** Future date, > 180 days old, due before issue → `DATE_ANOMALY` WARN.
+- **Why:** Usually typos; blocking payment for them creates noise.
+- **Rejected:** HOLD.
+- **Trade-off:** A deliberately back-dated invoice is only flagged, not stopped (other controls still apply).
+
+### 15. Every stage is wrapped; an exception becomes a HOLD and the run is saved
+- **Decision:** `STAGE_ERROR` HOLD per stage; intake problems (empty, >10 MB, wrong type) REJECT with a message; unreadable/blank/encrypted → `EXTRACTION_FAILED` HOLD; non-invoice → `NOT_AN_INVOICE` REJECT.
+- **Why:** A live demo or a production queue must never crash or silently drop a document.
+- **Rejected:** Letting exceptions propagate.
+- **Trade-off:** A code bug shows up as a hold, not a crash; it's visible in the trace and the Pareto, so it won't hide.
+
+### 16. Reason codes on every finding
+- **Decision:** Stable codes (`config.REASON_CODES`) plus the human message.
+- **Why:** The manager's question is "which rule/vendor creates the work?" — only countable codes answer it.
+- **Rejected:** Free-text reasons only.
+- **Trade-off:** New checks must register a code (enforced by an assert).
+
+### 17. Two-user UI with page navigation in session state
+- **Decision:** Sidebar pages (Process · Review queue · Dashboard · Reference data · How it works); buttons move between them ("Go to review" opens the run).
+- **Why:** The clerk lives in the queue, the manager in the dashboard; tabs can't be switched programmatically.
+- **Rejected:** Tabs; separate multipage app files.
+- **Trade-off:** Widget state resets when a page isn't shown (handled for the reviewer name).
+
+### 18. Review shows the document beside the fields; note mandatory; before/after stored
+- **Decision:** Original file stored in SQLite; page images via pdftoppm (pdfplumber fallback); PO picker limited to this vendor's open POs; `decision` (system) and `final_decision` (human) both kept with reviewer, time, note, PO.
+- **Why:** Reviewers verify against the source, auditors need who/when/why.
+- **Rejected:** JSON-only review.
+- **Trade-off:** Database grows with documents (≤10 MB each).
+
+### 19. Measure extraction against ground truth, with a holdout set
+- **Decision:** Generator writes ground truth for every sample; `eval_extraction.py` scores each field per engine; three holdout invoices in layouts never used for tuning are reported separately.
+- **Why:** "X% of fields" is a defensible claim; tuning on the test set is not.
+- **Rejected:** Eyeballing a few files.
+- **Trade-off:** Still synthetic invoices; real vendor PDFs would score lower. First holdout run scored 97.2% (one bug: a date-like piece inside an invoice number); after the fix, 100%. The holdout is therefore no longer strictly unseen.
+
+### 21. Dashboard built for the AP manager's questions, with Altair for the charts
+- **Decision:** Stat tiles with context lines, decision mix (rules vs after review), exceptions ranked by count and by ₹, open holds, vendor table, PO burn meters, filterable history → trace; every chart has a table view. Charts use Altair via `st.altair_chart` (ships with Streamlit, no new dependency).
+- **Why:** A manager needs "where does the manual work come from, how much money is waiting, which POs are about to run out", not just counts. `st.bar_chart` truncated labels and couldn't show status colours or labels.
+- **Rejected:** Plotly or other new charting libraries; staying on `st.bar_chart`.
+- **Trade-off:** Slightly more chart code (`charts.py`); one blue for single-series bars, status colours only where colour means good/hold/stop, always with a text label.
+
+### 22. "Process the sample inbox" button
+- **Decision:** One click runs the 11 bundled invoices in demo order with the selected reader.
+- **Why:** A reviewer opening the deployed link cold should see a populated dashboard in seconds, and it shows batch processing, not only one-at-a-time.
+- **Rejected:** Pre-seeding the database (it would look fake and reset on Cloud restarts anyway).
+- **Trade-off:** Running it twice correctly produces duplicate rejects; the help text says so.
+
+### 20. Free stack only
+- **Decision:** pdfplumber + Tesseract + Poppler (packages.txt), optional free Gemini key, SQLite, Streamlit Community Cloud.
+- **Why:** Brief constraint; also zero marginal cost per invoice when the AI isn't needed.
+- **Rejected:** Paid OCR/IDP APIs, hosted DB.
+- **Trade-off:** Cloud SQLite resets on restart; Tesseract is weaker than commercial OCR on bad photos.

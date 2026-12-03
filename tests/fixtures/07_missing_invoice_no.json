@@ -1,0 +1,46 @@
+{
+  "vendor_name": "Coastal Print Works",
+  "vendor_gstin": "33AAKFC7788D1Z8",
+  "vendor_bank_account": "60451200987311",
+  "vendor_ifsc": "IOBA0001456",
+  "invoice_number": null,
+  "invoice_date": "2026-11-12",
+  "due_date": null,
+  "po_number": "PO-2026-1007",
+  "currency": "INR",
+  "line_items": [
+    {
+      "description": "Shelf-edge labels 38x21mm (roll of 1000)",
+      "quantity": 20,
+      "unit_price": 1200,
+      "amount": 24000
+    },
+    {
+      "description": "Wobbler POS print, A5",
+      "quantity": 400,
+      "unit_price": 40,
+      "amount": 16000
+    }
+  ],
+  "subtotal": 40000,
+  "tax_amount": 7200.0,
+  "tax_description": "IGST @ 18%",
+  "tax_type": "IGST",
+  "total_amount": 47200.0,
+  "is_scanned": false,
+  "is_invoice": true,
+  "field_confidence": {
+    "vendor_name": 0.99,
+    "vendor_gstin": 0.99,
+    "invoice_number": 0.0,
+    "invoice_date": 0.99,
+    "due_date": 0.0,
+    "po_number": 0.99,
+    "vendor_bank_account": 0.99,
+    "vendor_ifsc": 0.99,
+    "subtotal": 0.99,
+    "tax_amount": 0.99,
+    "total_amount": 0.99
+  },
+  "extraction_notes": "No invoice/bill number printed anywhere."
+}

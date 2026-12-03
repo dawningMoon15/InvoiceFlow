@@ -1,0 +1,26 @@
+{
+  "vendor_name": "Coastal Print Works",
+  "vendor_gstin": "33AAKFC7788D1Z8",
+  "vendor_bank_account": "60451200987311",
+  "vendor_ifsc": "IOBA0001456",
+  "invoice_number": "CPW/26/1190",
+  "invoice_date": "2026-11-24",
+  "due_date": null,
+  "po_number": "PO-2026-1007",
+  "currency": "INR",
+  "line_items": [
+    {
+      "description": "Shelf-edge labels 38x21mm (roll of 1000)",
+      "quantity": 10,
+      "unit_price": 2000,
+      "amount": 20000
+    }
+  ],
+  "subtotal": 20000,
+  "tax_amount": 3600.0,
+  "tax_description": "IGST @ 18%",
+  "tax_type": "IGST",
+  "total_amount": 23600.0,
+  "is_scanned": true,
+  "is_invoice": true
+}

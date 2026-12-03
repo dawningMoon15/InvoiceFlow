@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Zenith IT Services Pvt Ltd",
+  "vendor_gstin": "07AACCZ9012M1ZY",
+  "vendor_bank_account": "00112233445566",
+  "vendor_ifsc": "ICIC0000789",
+  "invoice_number": "ZIT/H/0093",
+  "invoice_date": "2026-11-14",
+  "due_date": null,
+  "po_number": "PO-2026-1004",
+  "currency": "INR",
+  "line_items": [
+    {
+      "description": "L2 desktop support - onsite",
+      "quantity": 40,
+      "unit_price": 650,
+      "amount": 26000
+    },
+    {
+      "description": "Network audit, Bengaluru office",
+      "quantity": 1,
+      "unit_price": 9500,
+      "amount": 9500
+    }
+  ],
+  "subtotal": 35500,
+  "tax_amount": 6390.0,
+  "tax_description": "IGST (18%)",
+  "tax_type": "IGST",
+  "total_amount": 41890.0,
+  "is_scanned": false,
+  "is_invoice": true
+}

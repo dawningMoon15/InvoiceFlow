@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Coastal Print Works",
+  "vendor_gstin": "33AAKFC7788D1Z8",
+  "vendor_bank_account": "60451200987311",
+  "vendor_ifsc": "IOBA0001456",
+  "invoice_number": "CPW/26/1187",
+  "invoice_date": "2026-11-18",
+  "due_date": null,
+  "po_number": "PO-2026-1007",
+  "currency": "INR",
+  "line_items": [
+    {
+      "description": "Price-point stickers (pack of 500)",
+      "quantity": 50,
+      "unit_price": 300,
+      "amount": 15000
+    },
+    {
+      "description": "Aisle banner 6x2 ft",
+      "quantity": 12,
+      "unit_price": 1100,
+      "amount": 13200
+    }
+  ],
+  "subtotal": 30000,
+  "tax_amount": 5400.0,
+  "tax_description": "IGST @ 18%",
+  "tax_type": "IGST",
+  "total_amount": 35400.0,
+  "is_scanned": false,
+  "is_invoice": true
+}

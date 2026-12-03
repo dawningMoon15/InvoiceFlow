@@ -1,0 +1,143 @@
+{
+  "generated_at": "2026-12-03 21:40:18",
+  "fields": [
+    "vendor_name",
+    "vendor_gstin",
+    "invoice_number",
+    "invoice_date",
+    "due_date",
+    "po_number",
+    "vendor_bank_account",
+    "vendor_ifsc",
+    "subtotal",
+    "tax_amount",
+    "total_amount",
+    "tax_type",
+    "line_items_total"
+  ],
+  "engines": {
+    "built-in": {
+      "overall_accuracy": 1.0,
+      "correct": 156,
+      "of": 156,
+      "accuracy_on_new_layouts": 1.0,
+      "holdout_accuracy": 1.0,
+      "holdout_correct": 39,
+      "holdout_of": 39,
+      "per_field": {
+        "vendor_name": 1.0,
+        "vendor_gstin": 1.0,
+        "invoice_number": 1.0,
+        "invoice_date": 1.0,
+        "due_date": 1.0,
+        "po_number": 1.0,
+        "vendor_bank_account": 1.0,
+        "vendor_ifsc": 1.0,
+        "subtotal": 1.0,
+        "tax_amount": 1.0,
+        "total_amount": 1.0,
+        "tax_type": 1.0,
+        "line_items_total": 1.0
+      },
+      "per_file": {
+        "01_happy_acme": {
+          "correct": 13,
+          "of": 13,
+          "ms": 36,
+          "layout": "classic",
+          "ai_called": false,
+          "error": null
+        },
+        "02_split_part1_brightpath": {
+          "correct": 13,
+          "of": 13,
+          "ms": 7,
+          "layout": "classic",
+          "ai_called": false,
+          "error": null
+        },
+        "03_split_part2_brightpath": {
+          "correct": 13,
+          "of": 13,
+          "ms": 7,
+          "layout": "classic",
+          "ai_called": false,
+          "error": null
+        },
+        "04_duplicate_acme_resend": {
+          "correct": 13,
+          "of": 13,
+          "ms": 5,
+          "layout": "minimal",
+          "ai_called": false,
+          "error": null
+        },
+        "05_scanned_zenith_no_po": {
+          "correct": 13,
+          "of": 13,
+          "ms": 2910,
+          "layout": "minimal (scan)",
+          "ai_called": false,
+          "error": null
+        },
+        "06_bank_change_zenith": {
+          "correct": 13,
+          "of": 13,
+          "ms": 8,
+          "layout": "classic",
+          "ai_called": false,
+          "error": null
+        },
+        "07_missing_invoice_no": {
+          "correct": 13,
+          "of": 13,
+          "ms": 8,
+          "layout": "columns",
+          "ai_called": false,
+          "error": null
+        },
+        "08_lines_dont_add_up": {
+          "correct": 13,
+          "of": 13,
+          "ms": 12,
+          "layout": "columns",
+          "ai_called": false,
+          "error": null
+        },
+        "09_grand_total_no_decimals": {
+          "correct": 13,
+          "of": 13,
+          "ms": 7,
+          "layout": "classic",
+          "ai_called": false,
+          "error": null
+        },
+        "10_near_duplicate_sunrise": {
+          "correct": 13,
+          "of": 13,
+          "ms": 8,
+          "layout": "classic",
+          "ai_called": false,
+          "error": null
+        },
+        "11_photo_coastal": {
+          "correct": 13,
+          "of": 13,
+          "ms": 629,
+          "layout": "columns (photo)",
+          "ai_called": false,
+          "error": null
+        },
+        "R5_multipage_sunrise": {
+          "correct": 13,
+          "of": 13,
+          "ms": 16,
+          "layout": "classic (2 pages)",
+          "ai_called": false,
+          "error": null
+        }
+      },
+      "errors": []
+    }
+  }
+}

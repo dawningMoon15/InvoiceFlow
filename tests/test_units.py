@@ -1,0 +1,299 @@
+"""Unit tests: validators, the hybrid engine (with mocked readers - no network),
+the new controls, and robustness on files that must not crash the process.
+
+Run:  python tests/test_units.py      (stdlib unittest; no API key needed)
+"""
+import copy
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import date
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import config  # noqa: E402
+import db  # noqa: E402
+import extractor  # noqa: E402
+import local_extractor  # noqa: E402
+import pipeline  # noqa: E402
+import validators as V  # noqa: E402
+
+TODAY = date(2026, 12, 3)
+FIX = os.path.join(ROOT, "tests", "fixtures")
+
+
+def fixture(stem):
+    with open(os.path.join(FIX, stem + ".json")) as f:
+        return json.load(f)
+
+
+def engine(x, meta=None):
+    """A fake reader that returns a fixed extraction."""
+    def fn(b, n):
+        return copy.deepcopy(x), dict(meta or {"model": "mock", "latency_ms": 1})
+    return fn
+
+
+class DBTest(unittest.TestCase):
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        self.con = db.connect(self.path)
+
+    def tearDown(self):
+        self.con.close()
+        os.remove(self.path)
+
+    def run_pipe(self, extract_fn, name="invoice.pdf", data=b"%PDF-1.4 test bytes"):
+        events = list(pipeline.run(data + name.encode(), name, extract_fn, self.con, today=TODAY))
+        return events[-1]["record"]
+
+
+# --------------------------------------------------------------------------- validators
+class Validators(unittest.TestCase):
+    def test_gstin_checksum_valid(self):
+        for g in ["27AABCA1234F1Z9", "29AAKFB5678K1ZQ", "07AACCZ9012M1ZY", config.BUYER_GSTIN]:
+            self.assertTrue(V.gstin_valid(g), g)
+
+    def test_gstin_checksum_invalid(self):
+        self.assertFalse(V.gstin_valid("27AABCA1234F1Z5"))     # one wrong check character
+        self.assertFalse(V.gstin_valid("27AABCA1234F1Y9"))     # 14th char must be Z
+        self.assertFalse(V.gstin_valid("27AABCA1234"))         # too short
+
+    def test_gstin_ocr_repair(self):
+        self.assertEqual(V.gstin_repair("O7AACCZ9O12M1ZY"), "07AACCZ9012M1ZY")   # O in digit slots
+        self.assertEqual(V.gstin_repair("07AACCZ9012MIZY"), "07AACCZ9012M1ZY")   # checksum picks I->1
+        self.assertIsNone(V.gstin_repair("07AACCZ9012M1ZA"))                     # can't invent a check char
+
+    def test_gstin_parts(self):
+        self.assertEqual(V.gstin_state("29AAKFB5678K1ZQ"), "29")
+        self.assertEqual(V.gstin_pan("29AAKFB5678K1ZQ"), "AAKFB5678K")
+
+    def test_ifsc(self):
+        self.assertTrue(V.ifsc_valid("HDFC0001234"))
+        self.assertFalse(V.ifsc_valid("HDFC1001234"))
+        self.assertEqual(V.ifsc_repair("10BA0001456"), "IOBA0001456")
+
+    def test_amounts(self):
+        self.assertEqual(V.parse_amount("Rs. 1,18,590.00"), 118590.0)
+        self.assertEqual(V.parse_amount("₹ 2,00,000"), 200000.0)
+        self.assertEqual(V.parse_amount("INR 118,590"), 118590.0)
+        self.assertEqual(V.parse_amount("1,77,000"), 177000.0)
+        self.assertEqual([a[0] for a in V.amounts_in("IGST @ 18% 18,090.00")], [18090.0])   # % ignored
+
+    def test_dates(self):
+        for s in ["03-Nov-2026", "03/11/2026", "2026-11-03", "3 November 2026", "Nov 3, 2026", "2026/11/03"]:
+            self.assertEqual(V.parse_date(s), "2026-11-03", s)
+        self.assertIsNone(V.parse_date("31-Feb-2026"))
+        self.assertIsNone(V.parse_date("AOS-26-11-0412"))       # not a date inside an invoice number
+
+    def test_invoice_key_ocr_confusions(self):
+        self.assertEqual(V.invoice_key("INV-O0I5"), V.invoice_key("inv 0015"))
+        self.assertEqual(V.invoice_key("BP/26/O451"), V.invoice_key("BP-26-0451"))
+        self.assertNotEqual(V.invoice_key("INV-0015"), V.invoice_key("INV-0016"))
+
+    def test_tax_type(self):
+        self.assertEqual(V.tax_type_from_text("IGST @ 18%"), "IGST")
+        self.assertEqual(V.tax_type_from_text("CGST 9% + SGST 9%"), "CGST+SGST")
+        self.assertIsNone(V.tax_type_from_text("GST 18%"))
+
+
+# --------------------------------------------------------------------------- hybrid engine
+class Hybrid(DBTest):
+    def setUp(self):
+        super().setUp()
+        self.base = fixture("01_happy_acme")
+        self.base["field_source"] = {}
+
+    def scanned(self, **changes):
+        """Built-in reading of a scan (forces the AI to be consulted)."""
+        x = copy.deepcopy(self.base)
+        x["is_scanned"] = True
+        x.update(changes)
+        return x
+
+    def test_ai_not_called_for_confident_digital_pdf(self):
+        calls = []
+
+        def ai(b, n):
+            calls.append(n)
+            return self.base, {}
+        x, meta = extractor.hybrid_extract(b"x", "a.pdf", local_fn=engine(self.base), ai_fn=ai)
+        self.assertEqual(calls, [])
+        self.assertFalse(meta["ai_called"])
+        self.assertIn("AI not called", meta["ai_reason"])
+
+    def test_no_key_means_no_ai_but_reason_shown(self):
+        x, meta = extractor.hybrid_extract(b"x", "a.pdf", local_fn=engine(self.scanned()), ai_fn=None)
+        self.assertFalse(meta["ai_called"])
+        self.assertIn("no API key", meta["ai_reason"])
+
+    def test_agree_no_hold(self):
+        fn = lambda b, n: extractor.hybrid_extract(b, n, local_fn=engine(self.scanned()),  # noqa: E731
+                                                   ai_fn=engine(self.base))
+        rec = self.run_pipe(fn)
+        self.assertEqual(rec["decision"], "APPROVE", rec["reason_codes"])
+        x = rec["extraction"]
+        self.assertEqual(x["field_source"]["total_amount"], "both")
+        self.assertAlmostEqual(x["field_confidence"]["total_amount"], 0.99)
+        self.assertNotIn("ENGINE_CONFLICT", rec["reason_codes"])
+
+    def test_conflict_on_total_holds(self):
+        ai = copy.deepcopy(self.base)
+        ai["total_amount"] = 181590.0
+        fn = lambda b, n: extractor.hybrid_extract(b, n, local_fn=engine(self.scanned()),  # noqa: E731
+                                                   ai_fn=engine(ai))
+        rec = self.run_pipe(fn)
+        self.assertEqual(rec["decision"], "HOLD")
+        self.assertIn("ENGINE_CONFLICT", rec["reason_codes"])
+        x = rec["extraction"]
+        self.assertEqual(x["field_source"]["total_amount"], "conflict")
+        self.assertEqual(x["field_confidence"]["total_amount"], 0.5)
+        msg = next(r["msg"] for r in rec["reasons"] if r["code"] == "ENGINE_CONFLICT")
+        self.assertIn("118590", msg)
+        self.assertIn("181590", msg)
+
+    def test_local_misses_invoice_number_ai_finds_it(self):
+        local = self.scanned(invoice_number=None)
+        local["field_confidence"]["invoice_number"] = 0.0
+        fn = lambda b, n: extractor.hybrid_extract(b, n, local_fn=engine(local),  # noqa: E731
+                                                   ai_fn=engine(self.base))
+        rec = self.run_pipe(fn)
+        self.assertEqual(rec["decision"], "APPROVE", rec["reason_codes"])
+        self.assertEqual(rec["invoice_number"], "INV-A-7781")
+        self.assertEqual(rec["extraction"]["field_source"]["invoice_number"], "AI")
+
+    def test_ai_failure_falls_back_to_local(self):
+        def broken(b, n):
+            raise extractor.ExtractionError("HTTP 503")
+        x, meta = extractor.hybrid_extract(b"x", "a.pdf", local_fn=engine(self.scanned()), ai_fn=broken)
+        self.assertFalse(meta["ai_called"])
+        self.assertIn("failed", meta["ai_reason"])
+        self.assertEqual(x["total_amount"], 118590.0)
+
+
+# --------------------------------------------------------------------------- controls
+class Controls(DBTest):
+    def test_tax_type_mismatch_holds(self):
+        x = fixture("01_happy_acme")          # Acme is in Maharashtra (27); we're in Karnataka (29)
+        x["tax_type"], x["tax_description"] = "CGST+SGST", "CGST 9% + SGST 9%"
+        rec = self.run_pipe(engine(x))
+        self.assertEqual(rec["decision"], "HOLD")
+        self.assertIn("TAX_TYPE_MISMATCH", rec["reason_codes"])
+
+    def test_tax_type_correct_passes(self):
+        rec = self.run_pipe(engine(fixture("02_split_part1_brightpath")))   # intra-state CGST+SGST
+        self.assertEqual(rec["decision"], "APPROVE", rec["reason_codes"])
+
+    def test_gstin_invalid_holds(self):
+        x = fixture("01_happy_acme")
+        x["vendor_gstin"] = "27AABCA1234F1Z5"
+        rec = self.run_pipe(engine(x))
+        self.assertEqual(rec["decision"], "HOLD")
+        self.assertIn("GSTIN_INVALID", rec["reason_codes"])
+
+    def test_gstin_other_entity_holds(self):
+        x = fixture("01_happy_acme")
+        x["vendor_gstin"] = "27" + "AAKFB5678K" + "1Z"
+        x["vendor_gstin"] += V.gstin_check_char(x["vendor_gstin"])           # valid GSTIN, BrightPath's PAN
+        x["vendor_name"] = "Acme Office Supplies Pvt Ltd"
+        rec = self.run_pipe(engine(x))
+        self.assertEqual(rec["decision"], "HOLD")
+        self.assertTrue({"PAN_MISMATCH", "GSTIN_MISMATCH"} & set(rec["reason_codes"]), rec["reason_codes"])
+
+    def test_near_duplicate_holds(self):
+        first = self.run_pipe(engine(fixture("09_grand_total_no_decimals")), "a.pdf")
+        self.assertEqual(first["decision"], "APPROVE", first["reason_codes"])
+        again = self.run_pipe(engine(fixture("10_near_duplicate_sunrise")), "b.pdf")
+        self.assertEqual(again["decision"], "HOLD")
+        self.assertIn("NEAR_DUPLICATE", again["reason_codes"])
+
+    def test_near_duplicate_outside_window_passes(self):
+        self.run_pipe(engine(fixture("09_grand_total_no_decimals")), "a.pdf")
+        late = fixture("10_near_duplicate_sunrise")
+        late["invoice_date"] = "2027-01-30"                                  # 86 days later
+        rec = self.run_pipe(engine(late), "b.pdf")
+        self.assertNotIn("NEAR_DUPLICATE", rec["reason_codes"])
+
+    def test_ocr_confused_invoice_number_is_exact_duplicate(self):
+        self.run_pipe(engine(fixture("01_happy_acme")), "a.pdf")
+        x = fixture("01_happy_acme")
+        x["invoice_number"] = "INV-A-778I"                                   # OCR read 1 as I
+        rec = self.run_pipe(engine(x), "b.pdf")
+        self.assertEqual(rec["decision"], "REJECT")
+        self.assertIn("DUP_INVOICE_KEY", rec["reason_codes"])
+
+    def test_line_arithmetic(self):
+        x = fixture("01_happy_acme")
+        x["line_items"][0]["amount"] = 48000                                 # 20 x 2450 != 48000
+        rec = self.run_pipe(engine(x))
+        self.assertIn("MATH_MISMATCH", rec["reason_codes"])
+
+    def test_date_anomaly_is_warning_only(self):
+        x = fixture("09_grand_total_no_decimals")
+        x["due_date"] = "2026-10-01"                                         # before the invoice date
+        rec = self.run_pipe(engine(x))
+        self.assertEqual(rec["decision"], "APPROVE")
+        self.assertIn("DATE_ANOMALY", [r["code"] for r in rec["reasons"]])
+
+    def test_every_finding_has_a_known_code(self):
+        rec = self.run_pipe(engine(fixture("06_bank_change_zenith")))
+        for st in rec["stages"]:
+            for f in st["findings"]:
+                self.assertIn(f["code"], config.REASON_CODES)
+
+
+# --------------------------------------------------------------------------- robustness
+class Robustness(DBTest):
+    def run_file(self, path, name=None):
+        with open(path, "rb") as f:
+            b = f.read()
+        events = list(pipeline.run(b, name or os.path.basename(path), local_extractor.extract, self.con, today=TODAY))
+        return events[-1]["record"]
+
+    def r(self, name):
+        return os.path.join(ROOT, "sample_invoices", "robustness", name)
+
+    def test_not_an_invoice(self):
+        rec = self.run_file(self.r("R1_not_an_invoice.pdf"))
+        self.assertEqual(rec["decision"], "REJECT")
+        self.assertIn("NOT_AN_INVOICE", rec["reason_codes"])
+
+    def test_blank_pdf(self):
+        rec = self.run_file(self.r("R2_blank.pdf"))
+        self.assertEqual(rec["decision"], "HOLD")
+        self.assertIn("EXTRACTION_FAILED", rec["reason_codes"])
+
+    def test_password_protected_pdf(self):
+        rec = self.run_file(self.r("R3_password_protected.pdf"))
+        self.assertEqual(rec["decision"], "HOLD")
+        self.assertIn("password", " ".join(r["msg"] for r in rec["reasons"]).lower())
+
+    def test_corrupt_pdf(self):
+        rec = self.run_file(self.r("R4_corrupt.pdf"))
+        self.assertEqual(rec["decision"], "HOLD")
+        self.assertIn("EXTRACTION_FAILED", rec["reason_codes"])
+
+    def test_multipage_invoice(self):
+        rec = self.run_file(self.r("R5_multipage_sunrise.pdf"))
+        self.assertEqual(rec["decision"], "APPROVE", rec["reasons"])
+        self.assertEqual(rec["total"], 95580.0)
+        self.assertEqual(len(rec["extraction"]["line_items"]), 12)
+
+    def test_oversize_file_rejected(self):
+        big = b"%PDF-1.4\n" + os.urandom(15 * 1024 * 1024)
+        rec = self.run_pipe(local_extractor.extract, "huge.pdf", big)
+        self.assertEqual(rec["decision"], "REJECT")
+        self.assertIn("FILE_TOO_LARGE", rec["reason_codes"])
+        self.assertIsNotNone(rec["id"])                                       # still saved
+
+    def test_unsupported_and_empty(self):
+        self.assertIn("UNSUPPORTED_FILE", self.run_pipe(local_extractor.extract, "invoice.docx")["reason_codes"])
+        events = list(pipeline.run(b"", "empty.pdf", local_extractor.extract, self.con, today=TODAY))
+        self.assertIn("FILE_EMPTY", events[-1]["record"]["reason_codes"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

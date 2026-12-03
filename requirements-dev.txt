@@ -1,0 +1,3 @@
+# Only needed to regenerate the sample invoices (tools/make_invoices.py)
+-r requirements.txt
+reportlab>=4.0

@@ -1,0 +1,21 @@
+[server]
+# Accept files up to 25 MB so the app itself can explain the 10 MB invoice limit
+# (Streamlit's own uploader error would be less clear).
+maxUploadSize = 25
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#2a78d6"
+backgroundColor = "#f9f9f7"
+secondaryBackgroundColor = "#f0efec"
+textColor = "#0b0b0b"
+linkColor = "#256abf"
+borderColor = "#e1e0d9"
+font = "sans-serif"
+baseRadius = "0.6rem"
+headingFontWeights = [700, 650, 600, 600, 600, 600]
+showSidebarBorder = true
+chartCategoricalColors = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]

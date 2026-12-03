@@ -1,0 +1,32 @@
+{
+  "vendor_name": "Acme Office Supplies Pvt Ltd",
+  "vendor_gstin": "27AABCA1234F1Z9",
+  "vendor_bank_account": "50100234564521",
+  "vendor_ifsc": "HDFC0001234",
+  "invoice_number": "AOS-26-11-0412",
+  "invoice_date": "2026-11-19",
+  "due_date": "2026-12-19",
+  "po_number": "PO-2026-1001",
+  "currency": "INR",
+  "line_items": [
+    {
+      "description": "Whiteboard markers (box of 10)",
+      "quantity": 60,
+      "unit_price": 340,
+      "amount": 20400
+    },
+    {
+      "description": "Ring binders A4",
+      "quantity": 200,
+      "unit_price": 85,
+      "amount": 17000
+    }
+  ],
+  "subtotal": 37400,
+  "tax_amount": 6732.0,
+  "tax_description": "IGST 18%",
+  "tax_type": "IGST",
+  "total_amount": 44132.0,
+  "is_scanned": false,
+  "is_invoice": true
+}

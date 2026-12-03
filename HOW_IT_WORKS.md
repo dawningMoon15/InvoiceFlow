@@ -1,43 +1,29 @@
 ## How InvoiceFlow works
 
-**Problem:** An AP clerk opens each vendor invoice PDF, finds the matching PO in a spreadsheet, checks the numbers and decides. It's slow and repetitive, and a tired person on a Friday afternoon makes expensive mistakes (double payments, paying a fraudster's bank account).
+**The problem.** An AP clerk opens every vendor invoice, finds the purchase order, checks the numbers and decides whether to pay. It's slow, and the expensive mistakes (paying twice, paying a fraudster's bank account, losing GST credit) happen on tired Friday afternoons.
 
-**What this does:** It takes an invoice (a clean PDF, a scan, or a photo), runs it through 8 visible stages, and returns **APPROVE / HOLD / REJECT** with the exact reasons.
+**What this does.** You drop in an invoice (a PDF, a scan or a phone photo). Nine visible checks run, and you get **APPROVE**, **HOLD** (a person decides) or **REJECT** (don't pay), with the exact reasons.
 
-### The one design principle
-> **AI reads. Rules decide.**
-> The extraction engine only turns a messy document into structured fields (built-in PDF-text + OCR reader by default, free and no API key; a Gemini AI vision model can be switched on for messier layouts). Every decision after that is a plain, written-down rule. The same invoice always gets the same decision, and each decision explains itself. If the AI isn't sure, the invoice goes to a human; the process never guesses.
+> **The reader reads. Rules decide.** Software only turns the document into fields, each with a confidence score. Every decision is a written-down business rule, so the same invoice always gets the same answer and you can see why. When reading is uncertain, a person checks it. Nothing is guessed.
 
-### The 8 stages
-| # | Stage | What it does | Can cause |
-|---|---|---|---|
-| 1 | Receive | Stores the file and its fingerprint (SHA-256) | - |
-| 2 | Read | Digital PDF: read the text layer. Scan/photo: OCR (Tesseract). Pull out the fields + a confidence score for each (lower for OCR, 0 if missing). Never guesses | HOLD if unreadable |
-| 3 | Completeness & arithmetic | Required fields present? Line items = subtotal? Subtotal + tax = total? Valid GST rate? Is the AI confident? | HOLD |
-| 4 | Vendor | Match by GSTIN (fallback: name similarity). Vendor approved? Bank account same as on file? | REJECT (unknown or blocked vendor), HOLD (bank/GSTIN mismatch) |
-| 5 | Duplicate | Same vendor + invoice number seen before, or the exact same file? | REJECT |
-| 6 | PO match | Cited PO exists, is open, belongs to this vendor. No PO printed → suggest one from vendor + amount | HOLD |
-| 7 | Amount | Compares the invoice to the PO's **remaining** balance (not the original amount), so split invoicing works | HOLD if over tolerance |
-| 8 | Decision | Any reject → REJECT, else any hold → HOLD, else APPROVE | - |
+### Why hybrid extraction
+- A **built-in reader** (free, instant, no data leaves the server) finds labels such as "Invoice No", "Grand Total" or "A/c" and reads the value beside or below each one. It handles most clean PDFs on its own.
+- An **AI reader** is called only when it's worth it: for scans and photos, when a required field is missing, or when confidence is low. Most invoices never reach it, which keeps cost and delay down.
+- When both readers run, they **cross-check each other**. If they disagree on an amount, an invoice number, a PO, a GSTIN or a bank account, the invoice is held for a person. An AI misreading is caught instead of quietly paid.
 
-### Rules (all in `config.py`)
-- **Tolerance:** an invoice may exceed the PO balance by up to 2%, capped at ₹5,000. Covers rounding and small freight or price drift; anything larger needs a person.
-- **AI confidence floor:** 0.75 on vendor name, invoice number and total.
-- **Required fields:** vendor name, invoice number, total.
-- Approved invoices are added to the PO's billed amount, so the next invoice against the same PO sees the true remaining balance.
-- **HOLD means a human decides.** Holds wait in the Dashboard review queue; the reviewer approves or rejects with a note, which is stored in the record of the run.
+### Controls we apply
+| Control | Catches | Outcome |
+|---|---|---|
+| Vendor is in the approved master and not blocked | Unknown or blocked suppliers | Reject |
+| Bank account / IFSC match what we have on file | The classic "our bank details changed" fraud | Hold |
+| GSTIN check digit, and it belongs to this vendor | Misreads and made-up GST numbers | Hold |
+| Right tax type (IGST between states, CGST+SGST within one) | Invoices that would lose input tax credit | Hold |
+| Same invoice number seen before (OCR slips like O/0 ignored) | Double payment, re-sent "reminders" | Reject |
+| Same vendor and amount within 45 days, new number | The same bill sent twice under a new number | Hold |
+| Lines × rate, lines → subtotal, + tax → total | Arithmetic errors and padding | Hold |
+| PO exists, is open, is this vendor's, has balance left (2% / ₹5,000 tolerance) | Over-billing, split-PO abuse, wrong PO | Hold |
+| Dates (future, over 180 days old, due before issued) | Stale or odd invoices | Warning |
 
-### Edge cases built in
-1. **Split PO with over-billing** (02 → 03): PO for ₹5.9L. Invoice 1 for ₹3.54L is approved. Invoice 2 for ₹2.95L is more than the ₹2.36L left → HOLD.
-2. **Duplicate in disguise** (04): the same invoice number sent again as a "payment reminder" with a different layout and the line items bundled together. A file-fingerprint check alone would miss it; vendor + invoice number catches it → REJECT.
-3. **Scanned invoice, no PO** (05): an image-only PDF with no text layer. OCR reads it; the PO is inferred from vendor + amount, but because it's inferred → HOLD with a suggested PO.
-4. **Bank account changed** (06): the invoice says "our bank account has changed." This is the most common invoice-fraud pattern → HOLD; verify by phone on a known number.
-Also handled: an exact re-upload (duplicate), AI service outage (HOLD instead of a crash), unknown or blocked vendors, closed POs, a PO that belongs to another vendor.
+**HOLD means a person decides.** Holds wait in the **Review queue**, oldest first, with the invoice image beside what was read and the problem fields marked. The reviewer picks the PO, writes a note, and approves or rejects. The system's decision and the human's decision are both kept. The **Dashboard** shows which rules and vendors create the manual work, how much money is held or stopped, and how full each PO is.
 
-### Assumptions
-- Currency is INR and the buyer is in India (GST). Vendor master and PO register are CSVs standing in for the ERP.
-- One invoice per file.
-- Invoices arrive by upload. In production this would be an email inbox watcher.
-
-### What I'd build next
-Read invoices straight from the AP inbox · goods-receipt (3-way) matching · tolerances per vendor · learning from reviewer decisions · ERP write-back · Slack/email alerts for holds.
+**Assumptions.** INR and Indian GST; one invoice per file. CSV files stand in for the ERP's vendor and PO data. In production, invoices would arrive from the AP inbox rather than by upload.

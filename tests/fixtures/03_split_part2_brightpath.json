@@ -1,11 +1,11 @@
 {
   "vendor_name": "BrightPath Logistics LLP",
-  "vendor_gstin": "29AAKFB5678K1Z2",
+  "vendor_gstin": "29AAKFB5678K1ZQ",
   "vendor_bank_account": "91802003347765",
   "vendor_ifsc": "UTIB0000456",
   "invoice_number": "BP/26/0467",
-  "invoice_date": "28-Nov-2026",
-  "due_date": "28-Dec-2026",
+  "invoice_date": "2026-11-28",
+  "due_date": "2026-12-28",
   "po_number": "PO-2026-1002",
   "currency": "INR",
   "line_items": [
@@ -17,16 +17,24 @@
     }
   ],
   "subtotal": 250000,
-  "tax_amount": 45000,
-  "tax_description": "IGST @ 18%",
-  "total_amount": 295000,
+  "tax_amount": 45000.0,
+  "tax_description": "CGST @ 9% + SGST @ 9%",
+  "tax_type": "CGST+SGST",
+  "total_amount": 295000.0,
   "is_scanned": false,
+  "is_invoice": true,
   "field_confidence": {
     "vendor_name": 0.99,
+    "vendor_gstin": 0.99,
     "invoice_number": 0.99,
-    "invoice_date": 0.98,
-    "po_number": 0.98,
+    "invoice_date": 0.99,
+    "due_date": 0.99,
+    "po_number": 0.99,
+    "vendor_bank_account": 0.99,
+    "vendor_ifsc": 0.99,
+    "subtotal": 0.99,
+    "tax_amount": 0.99,
     "total_amount": 0.99
   },
-  "extraction_notes": "Covers second half of November freight."
+  "extraction_notes": "Clean digital invoice."
 }

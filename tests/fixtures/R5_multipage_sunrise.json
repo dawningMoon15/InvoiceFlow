@@ -1,0 +1,106 @@
+{
+  "vendor_name": "Sunrise Packaging Pvt Ltd",
+  "vendor_gstin": "29AAJCS4455K1ZR",
+  "vendor_bank_account": "10023004500678",
+  "vendor_ifsc": "KKBK0008123",
+  "invoice_number": "SPPL/2026/352",
+  "invoice_date": "2026-11-20",
+  "due_date": "2026-12-20",
+  "po_number": "PO-2026-1006",
+  "currency": "INR",
+  "line_items": [
+    {
+      "description": "BOPP tape 48mm x 65m, clear",
+      "quantity": 40,
+      "unit_price": 150,
+      "amount": 6000
+    },
+    {
+      "description": "BOPP tape 48mm x 65m, brown",
+      "quantity": 40,
+      "unit_price": 150,
+      "amount": 6000
+    },
+    {
+      "description": "BOPP tape 48mm x 65m, printed 'Fragile'",
+      "quantity": 40,
+      "unit_price": 150,
+      "amount": 6000
+    },
+    {
+      "description": "BOPP tape 48mm x 65m, printed 'Northwind'",
+      "quantity": 40,
+      "unit_price": 150,
+      "amount": 6000
+    },
+    {
+      "description": "Stretch film 23 micron, 500mm",
+      "quantity": 10,
+      "unit_price": 900,
+      "amount": 9000
+    },
+    {
+      "description": "Stretch film 23 micron, 450mm",
+      "quantity": 10,
+      "unit_price": 900,
+      "amount": 9000
+    },
+    {
+      "description": "Tamper-evident seal, batch A",
+      "quantity": 500,
+      "unit_price": 9,
+      "amount": 4500
+    },
+    {
+      "description": "Tamper-evident seal, batch B",
+      "quantity": 500,
+      "unit_price": 9,
+      "amount": 4500
+    },
+    {
+      "description": "Tamper-evident seal, batch C",
+      "quantity": 500,
+      "unit_price": 9,
+      "amount": 4500
+    },
+    {
+      "description": "Tamper-evident seal, batch D",
+      "quantity": 500,
+      "unit_price": 9,
+      "amount": 4500
+    },
+    {
+      "description": "Void-security tape 25mm",
+      "quantity": 60,
+      "unit_price": 250,
+      "amount": 15000
+    },
+    {
+      "description": "Corner protectors 50mm",
+      "quantity": 500,
+      "unit_price": 12,
+      "amount": 6000
+    }
+  ],
+  "subtotal": 81000,
+  "tax_amount": 14580.0,
+  "tax_description": "CGST @ 9% + SGST @ 9%",
+  "tax_type": "CGST+SGST",
+  "total_amount": 95580.0,
+  "is_scanned": false,
+  "is_invoice": true,
+  "field_confidence": {
+    "vendor_name": 0.99,
+    "vendor_gstin": 0.99,
+    "invoice_number": 0.99,
+    "invoice_date": 0.99,
+    "due_date": 0.99,
+    "po_number": 0.99,
+    "vendor_bank_account": 0.99,
+    "vendor_ifsc": 0.99,
+    "subtotal": 0.99,
+    "tax_amount": 0.99,
+    "total_amount": 0.99
+  },
+  "extraction_notes": "Two-page invoice; totals on page 2."
+}

@@ -1,0 +1,26 @@
+{
+  "vendor_name": "Sunrise Packaging Pvt Ltd",
+  "vendor_gstin": "29AAJCS4455K1ZR",
+  "vendor_bank_account": "10023004500678",
+  "vendor_ifsc": "KKBK0008123",
+  "invoice_number": "SPPL-H-551",
+  "invoice_date": "2026-11-22",
+  "due_date": null,
+  "po_number": "PO-2026-1006",
+  "currency": "INR",
+  "line_items": [
+    {
+      "description": "Packing supervision (Nov)",
+      "quantity": 30,
+      "unit_price": 700,
+      "amount": 21000
+    }
+  ],
+  "subtotal": 21000,
+  "tax_amount": 3780.0,
+  "tax_description": "IGST (18%)",
+  "tax_type": "IGST",
+  "total_amount": 24780.0,
+  "is_scanned": true,
+  "is_invoice": true
+}

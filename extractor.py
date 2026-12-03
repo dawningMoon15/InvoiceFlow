@@ -1,7 +1,13 @@
-"""AI extraction: send the invoice (PDF or image) to Gemini, get structured JSON back.
+"""Extraction engines other than the built-in reader:
+
+- Gemini (optional, free AI Studio key): reads the PDF/image and returns JSON.
+- Hybrid (default when a key exists): built-in reader first; the AI is called only
+  when the document is a scan, a required field is missing, or a critical field is
+  low-confidence. The two readings are then merged field by field and any
+  disagreement on a money/identity field is surfaced as ENGINE_CONFLICT.
+- Offline backup: replays the known-correct extraction for the bundled samples.
 
 The AI's ONLY job is reading. It never decides anything - rules in pipeline.py do.
-It is told to return null instead of guessing and to rate its own confidence.
 """
 import base64
 import json
@@ -10,18 +16,31 @@ import time
 import urllib.error
 import urllib.request
 
+import config
+import local_extractor
+import validators as V
+from local_extractor import FIELDS, ExtractionError  # noqa: F401  (re-exported)
+
+API = "https://generativelanguage.googleapis.com/v1beta"
+
 PROMPT = """You are an accounts-payable data extraction engine. Read this vendor invoice
-(it may be a clean PDF or a poor-quality scan) and extract the fields below.
+(it may be a clean PDF, a poor-quality scan or a phone photo) and extract the fields below.
 
 Rules:
 - Copy values exactly as printed. Do NOT invent or infer values that are not on the document.
 - If a field is not present or unreadable, return null for it.
+- vendor = the company that ISSUED the invoice (not the "Bill to" buyer).
+- vendor_gstin = the issuer's GSTIN, not the buyer's.
 - Amounts: plain numbers, no currency symbols or commas (e.g. 118590.00).
+- Dates: as printed.
 - po_number: only if a purchase order / order reference is explicitly printed. Otherwise null.
 - If line items are bundled into one line, return that single line.
+- subtotal: only if a pre-tax subtotal / taxable value is printed. Otherwise null.
 - tax_amount: total of all tax lines (e.g. CGST + SGST). If tax is not shown separately, null.
-- vendor_bank_account: the account number the vendor asks to be paid into.
-- field_confidence: your confidence 0.0-1.0 that each value is correct (use 0 for null fields).
+- tax_description: the tax line labels as printed (e.g. "CGST 9% + SGST 9%").
+- vendor_bank_account / vendor_ifsc: the account the vendor asks to be paid into.
+- is_invoice: false if this document is not an invoice/bill at all.
+- field_confidence: your confidence 0.0-1.0 that each value is correct (0 for null fields).
 - extraction_notes: one or two short sentences on anything unusual (scan quality, notes
   printed on the invoice such as a bank account change, missing fields, etc.).
 Return only JSON."""
@@ -37,19 +56,13 @@ SCHEMA = {
         "line_items": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
             "description": _str, "quantity": _num, "unit_price": _num, "amount": _num}}},
         "subtotal": _num, "tax_amount": _num, "tax_description": _str, "total_amount": _num,
-        "is_scanned": {"type": "BOOLEAN"},
-        "field_confidence": {"type": "OBJECT", "properties": {
-            k: {"type": "NUMBER"} for k in
-            ["vendor_name", "invoice_number", "invoice_date", "po_number", "total_amount"]}},
+        "is_scanned": {"type": "BOOLEAN"}, "is_invoice": {"type": "BOOLEAN"},
+        "field_confidence": {"type": "OBJECT", "properties": {k: {"type": "NUMBER"} for k in FIELDS}},
         "extraction_notes": _str,
     },
     "required": ["vendor_name", "invoice_number", "total_amount", "line_items",
-                 "field_confidence", "is_scanned"],
+                 "field_confidence", "is_scanned", "is_invoice"],
 }
-
-
-class ExtractionError(Exception):
-    pass
 
 
 def mime_for(filename):
@@ -60,36 +73,111 @@ def mime_for(filename):
 
 def _post(url, key, body, timeout=90):
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
-                                 headers={"Content-Type": "application/json",
-                                          "x-goog-api-key": key})
+                                 headers={"Content-Type": "application/json", "x-goog-api-key": key})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read())
+
+
+def _get(url, key, timeout=10):
+    req = urllib.request.Request(url, headers={"x-goog-api-key": key})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+# --------------------------------------------------------------------------- model check
+def list_models(api_key):
+    """Model ids available to this key (ListModels endpoint)."""
+    out, token = [], None
+    for _ in range(10):
+        url = f"{API}/models?pageSize=200" + (f"&pageToken={token}" if token else "")
+        resp = _get(url, api_key)
+        out += [m["name"].split("/", 1)[-1] for m in resp.get("models", [])
+                if "generateContent" in m.get("supportedGenerationMethods", ["generateContent"])]
+        token = resp.get("nextPageToken")
+        if not token:
+            break
+    return out
+
+
+def check_model(api_key, model):
+    """-> (ok: True/False/None, message). None = couldn't check (network)."""
+    try:
+        models = list_models(api_key)
+    except urllib.error.HTTPError as e:
+        if e.code in (400, 401, 403):
+            return False, f"The Gemini API key was rejected (HTTP {e.code}). Check GEMINI_API_KEY."
+        return None, f"Couldn't verify the model (HTTP {e.code})."
+    except Exception as e:
+        return None, f"Couldn't reach Gemini to verify the model ({type(e).__name__})."
+    if model in models:
+        return True, f"Model {model} available."
+    close = [m for m in models if "flash" in m][:4]
+    return False, (f"Model '{model}' does not exist for this key. Set GEMINI_MODEL to one of: "
+                   + ", ".join(close or models[:4]))
+
+
+# --------------------------------------------------------------------------- Gemini
+def normalise_ai(data):
+    """Bring the model's JSON into the same shape and units as the built-in reader."""
+    x = {k: data.get(k) for k in FIELDS}
+    for f in ("invoice_date", "due_date"):
+        x[f] = V.parse_date(x[f]) if x[f] else None
+    for f in ("subtotal", "tax_amount", "total_amount"):
+        x[f] = V.parse_amount(x[f]) if x[f] not in (None, "") else None
+    for f in ("vendor_gstin", "vendor_ifsc"):
+        x[f] = V.norm_id(x[f]) or None
+    if x.get("vendor_bank_account"):
+        x["vendor_bank_account"] = "".join(c for c in str(x["vendor_bank_account"]) if c.isdigit()) or None
+    for f in ("vendor_name", "invoice_number", "po_number"):
+        x[f] = str(x[f]).strip() if x.get(f) not in (None, "") else None
+    items = []
+    for i in data.get("line_items") or []:
+        items.append({"description": i.get("description"),
+                      "quantity": V.parse_amount(i.get("quantity")) if i.get("quantity") is not None else None,
+                      "unit_price": V.parse_amount(i.get("unit_price")) if i.get("unit_price") is not None else None,
+                      "amount": V.parse_amount(i.get("amount")) if i.get("amount") is not None else None})
+    x["line_items"] = items
+    x["tax_description"] = data.get("tax_description")
+    x["tax_type"] = V.tax_type_from_text(data.get("tax_description"))
+    x["currency"] = data.get("currency") or "INR"
+    x["is_scanned"] = bool(data.get("is_scanned"))
+    x["is_invoice"] = data.get("is_invoice", True) is not False
+    fc = data.get("field_confidence") or {}
+    x["field_confidence"] = {f: (round(min(config.AI_CONFIDENCE_CAP, float(fc.get(f, 0.8) or 0)), 2)
+                                 if x.get(f) not in (None, "") else 0.0) for f in FIELDS}
+    x["field_source"] = {f: "AI" for f in FIELDS if x.get(f) not in (None, "")}
+    x["field_evidence"] = {f: f"read by the AI (self-reported, capped at {config.AI_CONFIDENCE_CAP})"
+                           for f in FIELDS if x.get(f) not in (None, "")}
+    x["extraction_notes"] = data.get("extraction_notes")
+    return x
 
 
 def gemini_extract(file_bytes, filename, api_key, model):
     """Returns (extraction_dict, meta). Raises ExtractionError on failure."""
     if not api_key:
         raise ExtractionError("No GEMINI_API_KEY configured.")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    url = f"{API}/models/{model}:generateContent"
     parts = [{"inline_data": {"mime_type": mime_for(filename),
                               "data": base64.b64encode(file_bytes).decode()}},
              {"text": PROMPT}]
-    gen = {"temperature": 0, "response_mime_type": "application/json",
-           "response_schema": SCHEMA}
+    gen = {"temperature": 0, "response_mime_type": "application/json", "response_schema": SCHEMA}
     t0 = time.time()
     last_err = None
     for attempt in range(3):
         try:
             resp = _post(url, api_key, {"contents": [{"parts": parts}], "generationConfig": gen})
             text = resp["candidates"][0]["content"]["parts"][0]["text"]
-            data = json.loads(text)
+            data = normalise_ai(json.loads(text))
             usage = resp.get("usageMetadata", {})
-            return data, {"model": model, "latency_ms": int((time.time() - t0) * 1000),
-                          "attempts": attempt + 1,
-                          "tokens": usage.get("totalTokenCount")}
+            return data, {"model": model, "engine": "gemini",
+                          "latency_ms": int((time.time() - t0) * 1000),
+                          "attempts": attempt + 1, "tokens": usage.get("totalTokenCount")}
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="ignore")[:300]
             last_err = f"HTTP {e.code}: {detail}"
+            if e.code == 404:
+                last_err = f"Model '{model}' not found (HTTP 404). Check GEMINI_MODEL."
+                break
             if e.code == 400 and "response_schema" in gen:
                 gen.pop("response_schema")       # older/other models: fall back to prompt-only JSON
                 continue
@@ -105,16 +193,153 @@ def gemini_extract(file_bytes, filename, api_key, model):
     raise ExtractionError(last_err or "Unknown extraction failure.")
 
 
+# --------------------------------------------------------------------------- hybrid
+def ai_needed(local_x, local_err=None):
+    """Why the AI should look at this document. Empty list = built-in result is good enough."""
+    if local_err:
+        return [f"built-in reader failed ({local_err})"]
+    reasons = []
+    if local_x.get("is_scanned"):
+        reasons.append("it's a scan/photo, and OCR misreads are common")
+    missing = [f for f in config.REQUIRED_FIELDS if local_x.get(f) in (None, "")]
+    if missing:
+        reasons.append("required field(s) not found: " + ", ".join(missing))
+    conf = local_x.get("field_confidence") or {}
+    low = [f"{f} ({conf.get(f, 0):.2f})" for f in config.CRITICAL_FIELDS
+           if local_x.get(f) not in (None, "") and conf.get(f, 0) < config.CONFIDENCE_MIN]
+    if low:
+        reasons.append(f"confidence below {config.CONFIDENCE_MIN} on " + ", ".join(low))
+    return reasons
+
+
+def _same(f, a, b):
+    if f in ("subtotal", "tax_amount", "total_amount"):
+        return abs(float(a) - float(b)) <= config.MATH_SLACK_INR
+    if f == "vendor_name":
+        return V.norm_name(a) == V.norm_name(b)
+    if f == "invoice_number":
+        return V.invoice_key(a) == V.invoice_key(b)
+    return V.norm_id(str(a)) == V.norm_id(str(b))
+
+
+def _items_reconcile(x):
+    items = [i.get("amount") for i in x.get("line_items") or [] if i.get("amount") is not None]
+    if not items:
+        return False
+    target = x.get("subtotal")
+    if target is None and x.get("total_amount") is not None:
+        target = x["total_amount"] - (x.get("tax_amount") or 0)
+    return target is not None and abs(sum(items) - target) <= config.MATH_SLACK_INR
+
+
+def merge(local, ai):
+    """Field-by-field merge of two readings.
+    agree -> min(0.99, max(conf) + 0.05), source 'both'
+    only one found it -> that value, its own confidence
+    disagree on a CONFLICT_FIELD -> confidence 0.5, source 'conflict', ENGINE_CONFLICT (HOLD)
+    disagree elsewhere -> higher-confidence value, confidence capped at 0.7, flagged."""
+    lc, ac = local.get("field_confidence") or {}, ai.get("field_confidence") or {}
+    le, ae = local.get("field_evidence") or {}, ai.get("field_evidence") or {}
+    x, conf, src, ev, conflicts = {}, {}, {}, {}, []
+    for f in FIELDS:
+        lv, av = local.get(f), ai.get(f)
+        l_has, a_has = lv not in (None, ""), av not in (None, "")
+        if not l_has and not a_has:
+            x[f], conf[f] = None, 0.0
+            continue
+        if not a_has:
+            x[f], conf[f], src[f], ev[f] = lv, lc.get(f, 0.0), "local", le.get(f, "built-in reader")
+        elif not l_has:
+            x[f], conf[f], src[f], ev[f] = av, ac.get(f, 0.0), "AI", ae.get(f, "AI only")
+        elif _same(f, lv, av):
+            best = lv if lc.get(f, 0) >= ac.get(f, 0) else av
+            x[f], conf[f], src[f] = best, round(min(0.99, max(lc.get(f, 0), ac.get(f, 0)) + 0.05), 2), "both"
+            ev[f] = "built-in reader and AI agree"
+        else:
+            pick_local = lc.get(f, 0) >= ac.get(f, 0)
+            x[f] = lv if pick_local else av
+            critical = f in config.CONFLICT_FIELDS
+            conf[f] = 0.5 if critical else round(min(0.7, max(lc.get(f, 0), ac.get(f, 0))), 2)
+            src[f] = "conflict"
+            ev[f] = f"engines disagree: built-in '{lv}' vs AI '{av}'"
+            conflicts.append({"field": f, "local": lv, "ai": av, "critical": critical,
+                              "kept": "local" if pick_local else "AI"})
+    if _items_reconcile(local) or not ai.get("line_items"):
+        x["line_items"] = local.get("line_items") or []
+    elif _items_reconcile(ai) or not local.get("line_items"):
+        x["line_items"] = ai.get("line_items") or []
+    else:
+        x["line_items"] = local.get("line_items") or []
+    x["tax_type"] = local.get("tax_type") or ai.get("tax_type")
+    x["tax_description"] = local.get("tax_description") or ai.get("tax_description")
+    x["currency"] = local.get("currency") or ai.get("currency") or "INR"
+    x["is_scanned"] = bool(local.get("is_scanned"))
+    x["is_invoice"] = bool(local.get("is_invoice")) or bool(ai.get("is_invoice"))
+    x["field_confidence"], x["field_source"], x["field_evidence"] = conf, src, ev
+    x["conflicts"] = conflicts
+    notes = [n for n in (local.get("extraction_notes"), ai.get("extraction_notes") and "AI: " + ai["extraction_notes"]) if n]
+    x["extraction_notes"] = " ".join(notes)
+    return x
+
+
+def hybrid_extract(file_bytes, filename, local_fn=None, ai_fn=None, ai_label="Gemini"):
+    """Built-in first, AI only when needed. ai_fn=None means no key (AI fallback off)."""
+    local_fn = local_fn or local_extractor.extract
+    t0 = time.time()
+    try:
+        lx, lm = local_fn(file_bytes, filename)
+        lerr = None
+    except Exception as e:
+        lx, lm, lerr = None, {}, str(e)
+    reasons = ai_needed(lx, lerr)
+    meta = {"engine": "hybrid", "engines_run": ["built-in"], "ai_called": False, "local_meta": lm,
+            "ai_reasons": reasons, "pages_read": lm.get("pages_read"), "page_count": lm.get("page_count"),
+            "model": lm.get("model", "built-in reader")}
+
+    def done(x):
+        meta["latency_ms"] = int((time.time() - t0) * 1000)
+        x.setdefault("conflicts", [])
+        return x, meta
+
+    if not reasons:
+        meta["ai_reason"] = (f"AI not called: built-in reader found every required field with confidence "
+                             f"≥ {config.CONFIDENCE_MIN} on a digital PDF.")
+        return done(lx)
+    why = "; ".join(reasons)
+    if ai_fn is None:
+        meta["ai_reason"] = f"AI would help ({why}) but AI fallback is off (no API key)."
+        if lerr:
+            raise ExtractionError(lerr)
+        return done(lx)
+    try:
+        ax, am = ai_fn(file_bytes, filename)
+    except Exception as e:
+        meta["ai_error"] = str(e)
+        meta["ai_reason"] = f"AI called because {why}, but it failed ({e}); using the built-in result."
+        if lerr:
+            raise ExtractionError(f"Built-in reader failed ({lerr}) and the AI fallback failed ({e}).")
+        return done(lx)
+    meta.update(ai_called=True, engines_run=["built-in", ai_label], ai_meta=am,
+                ai_reason=f"AI called because {why}.",
+                model=f"{lm.get('model', 'built-in reader')} + {am.get('model', ai_label)}")
+    if lx is None:
+        return done(ax)
+    return done(merge(lx, ax))
+
+
 # ---------------------------------------------------------------------------
-# Offline backup: pre-recorded extractions for the 6 sample invoices only.
-# Used for tests, and as a clearly-labelled fallback if the AI API is down
-# during a live demo. Real uploads always go to the model.
+# Offline backup: the known-correct extraction for the bundled sample invoices.
+# Used for tests, and as a clearly-labelled fallback during a live demo.
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests", "fixtures")
 
 
 def cached_extract(file_bytes, filename):
     path = os.path.join(FIXTURES, os.path.basename(filename).rsplit(".", 1)[0] + ".json")
     if not os.path.exists(path):
-        raise ExtractionError("Offline mode only works for the bundled sample invoices.")
+        raise ExtractionError("Offline backup only covers the bundled sample invoices.")
     with open(path) as f:
-        return json.load(f), {"model": "offline-cache", "latency_ms": 0, "attempts": 1}
+        x = json.load(f)
+    x.setdefault("field_source", {k: "offline" for k in FIELDS if x.get(k) not in (None, "")})
+    x.setdefault("conflicts", [])
+    return x, {"model": "offline backup (recorded extraction)", "engine": "offline", "latency_ms": 0,
+               "attempts": 1, "ai_called": False, "ai_reason": "Offline backup: no reader ran."}

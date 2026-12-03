@@ -1,0 +1,26 @@
+{
+  "vendor_name": "BrightPath Logistics LLP",
+  "vendor_gstin": "29AAKFB5678K1ZQ",
+  "vendor_bank_account": "91802003347765",
+  "vendor_ifsc": "UTIB0000456",
+  "invoice_number": "BP/26/0467",
+  "invoice_date": "2026-11-28",
+  "due_date": "2026-12-28",
+  "po_number": "PO-2026-1002",
+  "currency": "INR",
+  "line_items": [
+    {
+      "description": "FTL freight, Hoskote DC to stores (16-30 Nov)",
+      "quantity": 20,
+      "unit_price": 12500,
+      "amount": 250000
+    }
+  ],
+  "subtotal": 250000,
+  "tax_amount": 45000.0,
+  "tax_description": "CGST @ 9% + SGST @ 9%",
+  "tax_type": "CGST+SGST",
+  "total_amount": 295000.0,
+  "is_scanned": false,
+  "is_invoice": true
+}
