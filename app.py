@@ -22,6 +22,7 @@ import db
 import extractor
 import local_extractor
 import pipeline
+import validators as V
 from pipeline import inr
 
 st.set_page_config(page_title="InvoiceFlow · AP Automation", page_icon="🧾", layout="wide")
@@ -59,6 +60,8 @@ st.markdown("""<style>
 .sec-title{font-size:1.05rem;font-weight:650;color:#0b0b0b}
 .sec-cap{font-size:.85rem;color:#52514e;margin:2px 0 8px}
 .empty{color:#52514e;padding:14px 0}
+[data-testid="stMetricValue"]{font-size:1.2rem;line-height:1.3;white-space:normal;overflow-wrap:anywhere}
+[data-testid="stMetricValue"] > div{white-space:normal;overflow:visible;text-overflow:clip}
 [data-testid="stVerticalBlockBorderWrapper"]{background:#fff}
 </style>""", unsafe_allow_html=True)
 
@@ -70,7 +73,7 @@ def get_con():
 
 con = get_con()
 ss = st.session_state
-ss.setdefault("nav", "Process")
+ss.setdefault("page", "Process")         # the current page; the sidebar radio only mirrors it
 if "reviewer" in ss:                     # keep the reviewer's name when they leave the queue page
     ss["reviewer"] = ss["reviewer"]
 
@@ -84,8 +87,14 @@ def secret(name, default=None):
 
 def goto(page, **state):
     """Navigation callback (runs before the rerun, so it may set widget state)."""
-    ss["nav"] = page
+    ss["page"] = page
+    for k in [k for k in ss.keys() if str(k).startswith("nav_")]:
+        del ss[k]                        # the sidebar radio re-initialises on the new page
     ss.update(state)
+
+
+def _nav_changed(key):
+    ss["page"] = ss[key]
 
 
 @st.cache_data(ttl=3600, show_spinner="Checking the AI model…")
@@ -105,7 +114,7 @@ def code_html(c):
 
 def ago(ts):
     try:
-        secs = (datetime.now() - datetime.fromisoformat(ts)).total_seconds()
+        secs = (V.now_local() - datetime.fromisoformat(ts)).total_seconds()
     except (TypeError, ValueError):
         return "-"
     if secs < 3600:
@@ -126,7 +135,8 @@ ai_ok, ai_msg = None, ""
 if api_key:
     resolved, ai_ok, ai_msg = model_status(api_key, model)
     model = resolved or model
-ai_available = bool(api_key) and ai_ok is not False
+no_ai = str(secret("INVOICEFLOW_NO_AI", "")).strip().lower() in ("1", "true", "yes")
+ai_available = bool(api_key) and ai_ok is not False and not no_ai
 ENGINES = ["Hybrid", "Built-in only", "Gemini only", "Offline backup"]
 ENGINE_LABEL = {"Hybrid": "Hybrid: built-in + AI fallback", "Built-in only": "Built-in reader only",
                 "Gemini only": "Gemini AI only", "Offline backup": "Offline backup (samples)"}
@@ -136,7 +146,11 @@ if "engine" not in ss:
 with st.sidebar:
     st.markdown("### 🧾 InvoiceFlow")
     st.caption("Invoice PDF ➜ reasoned payment decision")
-    st.radio("Go to", PAGES, key="nav", label_visibility="collapsed",
+    # The badge text changes as holds are resolved, and Streamlit treats a changed label as a new widget.
+    # So the widget key includes the count and the page lives in ss["page"]: navigation never resets.
+    nav_key = f"nav_{len(open_holds)}"
+    st.radio("Go to", PAGES, key=nav_key, index=PAGES.index(ss["page"]), label_visibility="collapsed",
+             on_change=_nav_changed, args=(nav_key,),
              format_func=lambda p: f"{PAGE_ICON[p]}  {p}" + (f"  ·  {len(open_holds)} waiting"
                                                             if p == "Review queue" and open_holds else ""))
     st.divider()
@@ -145,7 +159,9 @@ with st.sidebar:
                   "fields or low confidence, and the two readings are cross-checked.\n\n"
                   "Built-in: PDF text layer + OCR, no API key.\n\nGemini only: every page goes to the AI.\n\n"
                   "Offline backup: replays the known-correct reading of the bundled samples (demo safety net).")
-    if not api_key:
+    if no_ai:
+        st.caption("AI fallback: **off** (disabled for client data)")
+    elif not api_key:
         st.caption("AI fallback: **off** (no key)")
         if ss["engine"] in ("Hybrid", "Gemini only"):
             st.warning("No GEMINI_API_KEY set." + (" Hybrid runs the built-in reader only."
@@ -154,11 +170,17 @@ with st.sidebar:
         (st.success if ai_ok else st.error if ai_ok is False else st.warning)(ai_msg)
         if not ai_available:
             st.caption("AI fallback: **off** (no working model)")
+        else:
+            st.caption("Scans are sent to Google Gemini. Free-tier data may be used by Google to improve its "
+                       "products: use a paid key or *Built-in reader only* for real client invoices.")
     animate = st.toggle("Pace stages for viewing", value=True,
                         help="Adds a short pause between stages so each one is visible on screen.")
     st.divider()
-    if st.button("↺ Reset demo data", width="stretch",
-                 help="Clears run history and restores all POs to opening balances."):
+    with st.popover("↺ Reset demo data", width="stretch"):
+        st.markdown("Clears **all runs, reviews and PO billing** for everyone using this link, and restores POs to "
+                    "their opening balances.")
+        do_reset = st.button("Yes, clear everything", type="primary", width="stretch")
+    if do_reset:
         db.reset(con)
         for k in ("last", "review_pick"):
             ss.pop(k, None)
@@ -255,11 +277,15 @@ def render_decision(rec, final=None):
     dec = final or rec["decision"]
     color, label = DEC[dec]
     st.markdown(f"<div class='dec' style='--c:{color}'>{label}</div>", unsafe_allow_html=True)
-    c = st.columns(4)
+    tds = rec.get("tds_amount") or 0
+    c = st.columns(5 if tds else 4)
     c[0].metric("Vendor", rec.get("vendor_name") or "-")
     c[1].metric("Invoice #", rec.get("invoice_number") or "-")
     c[2].metric("PO", rec.get("po_number") or "-")
-    c[3].metric("Total", inr(rec.get("total")))
+    cur = ((rec.get("extraction") or {}).get("currency") or "INR")
+    c[3].metric("Total", inr(rec.get("total")) if cur == "INR" else f"{cur} {rec.get('total') or 0:,.2f}")
+    if tds:
+        c[4].metric("Net payable", inr(rec.get("net_payable")), help=f"After TDS u/s {rec.get('tds_section')} of {inr(tds)}")
     blockers = [r for r in rec["reasons"] if r["level"] in ("hold", "reject")]
     notes = [r for r in rec["reasons"] if r["level"] == "warn"]
     if blockers:
@@ -278,6 +304,12 @@ def render_decision(rec, final=None):
                 f"{rec['decision']} → **{rec['final_decision']}**"
                 + (f" (charged to {rec['po_number']})" if rec["final_decision"] == "APPROVE" else "")
                 + f". Note: {rec['reviewer_note']}")
+        ctl = rec.get("review_controls") or {}
+        if ctl.get("second_approver"):
+            acct = rec.get("pay_to_account") or ""
+            st.success(f"🔒 Bank change approved with controls: callback confirmed with **{ctl.get('callback_contact')}**; "
+                       f"second approver **{ctl.get('second_approver')}**; paying "
+                       f"{'the account on file' if ctl.get('pay_to') == 'on_file' else 'the new account'} …{acct[-4:]}.")
 
 
 def trace(rec):
@@ -343,6 +375,7 @@ def page_process():
             up = st.file_uploader("Invoice (PDF, PNG or JPG)", type=config.ALLOWED_EXTENSIONS,
                                   help=f"Up to {config.MAX_FILE_MB} MB. One invoice per file; first "
                                        f"{config.MAX_PAGES} pages are read.")
+            st.caption("Demo app: uploaded files are visible to anyone with this link. Don't upload real invoices.")
             if up:
                 file_bytes, fname = up.getvalue(), up.name
         else:
@@ -352,8 +385,8 @@ def page_process():
             fname = os.path.basename(fname)
             st.download_button("⬇ Download this sample", file_bytes, fname)
         go = st.button("Run process", type="primary", width="stretch", disabled=file_bytes is None)
-        st.caption("Demo order: Reset → 01 → 02 → 03 → 05 → 04 → 06, then review 05 in the queue. "
-                   "Extra edge cases: 07–11 and the robustness/ files.")
+        st.caption("Demo order: Reset → 01 → 02 → 03 → 05 → 04 → 06, then review 05 (and 06, with bank-change "
+                   "controls) in the queue. More edge cases: 07–14 and the robustness/ files.")
         st.caption(f"Engine: **{ENGINE_LABEL[ss['engine']]}**")
 
     with right:
@@ -408,11 +441,11 @@ def page_review():
         st.success("Nothing waiting for review. Invoices the rules can't approve on their own land here.")
         st.button("Process an invoice →", on_click=goto, args=("Process",))
         return
-    value = sum(r["total"] or 0 for r in holds)
+    value = sum(rupee_value(r) for r in holds)
     st.caption(f"**{len(holds)}** invoice(s) waiting · **{inr(value)}** on hold · oldest waiting "
                f"**{ago(holds[0]['started_at'])}**. Oldest first.")
     q = pd.DataFrame([{"Run": r["id"], "Waiting": ago(r["started_at"]), "Vendor": r["vendor_name"] or "?",
-                       "Invoice #": r["invoice_number"] or "-", "Total": inr(r["total"]),
+                       "Invoice #": r["invoice_number"] or "-", "Total": inr(r["total"]), "Pay by": pay_by_label(r),
                        "Reasons": ", ".join(r["reason_codes"] or [])} for r in holds])
     st.dataframe(q, hide_index=True, width="stretch", height=min(38 * (len(q) + 1) + 4, 260))
     ids = [r["id"] for r in holds]
@@ -458,11 +491,33 @@ def page_review():
             note = st.text_area("Reviewer note (required)", key=f"note{pick}", height=80,
                                 placeholder="e.g. Confirmed with Zenith's finance contact on the number on file; "
                                             "PO-2026-1003 is correct.")
+            controls, controls_ok = None, True
+            codes = set(rec["reason_codes"] or [])
+            if "BANK_MISMATCH" in codes:
+                master = next((v for v in db.vendors() if v["vendor_id"] == rec["vendor_id"]), {})
+                new_acct = str(x.get("vendor_bank_account") or "")
+                with st.container(border=True):
+                    st.markdown("**🔒 Bank change controls** (required to approve)")
+                    st.caption(f"On file: …{str(master.get('bank_account', ''))[-4:]} ({master.get('ifsc', '?')})  ·  "
+                               f"On this invoice: …{new_acct[-4:]} ({x.get('vendor_ifsc') or '?'})")
+                    called = st.checkbox("I called the vendor on a number already on file, not one printed on this "
+                                         "invoice", key=f"cb{pick}")
+                    contact = st.text_input("Who confirmed it, and the number dialled", key=f"cc{pick}",
+                                            placeholder="e.g. R. Mehta, Zenith finance, +91 11 4000 1234 (from master)")
+                    pay_to = st.radio("Pay to", ["on_file", "invoice"], key=f"pt{pick}", horizontal=True,
+                                      format_func=lambda o: "Account on file" if o == "on_file"
+                                      else "New account on invoice (confirmed)")
+                    second = st.text_input("Second approver (a different person)", key=f"sa{pick}")
+                controls = {"callback_confirmed": called, "callback_contact": contact, "second_approver": second,
+                            "pay_to": pay_to}
+                controls_ok = called and contact.strip() and second.strip() and reviewer.strip() \
+                    and second.strip().lower() != reviewer.strip().lower()
+            blocked = codes & {"CREDIT_NOTE", "AMOUNT_INVALID", "CURRENCY_MISMATCH"}
             b1, b2 = st.columns(2)
             ready = bool(note.strip())
-            if b1.button("Approve for payment", key=f"a{pick}", type="primary", disabled=not ready or not opts,
-                         width="stretch"):
-                ok, msg = db.review(con, pick, "APPROVE", note, po_pick if opts else None, reviewer)
+            if b1.button("Approve for payment", key=f"a{pick}", type="primary",
+                         disabled=not ready or not opts or not controls_ok or bool(blocked), width="stretch"):
+                ok, msg = db.review(con, pick, "APPROVE", note, po_pick if opts else None, reviewer, controls)
                 (st.toast if ok else st.error)(msg)
                 if ok:
                     st.rerun()
@@ -471,8 +526,13 @@ def page_review():
                 (st.toast if ok else st.error)(msg)
                 if ok:
                     st.rerun()
-            if not ready:
+            if blocked:
+                st.caption("Credit notes, zero-value and foreign-currency documents can't be approved for payment "
+                           "here. Reject (with a note) or leave on hold for offset / re-keying.")
+            elif not ready:
                 st.caption("Write a note to enable the buttons; it's stored with your name and the time.")
+            elif not controls_ok:
+                st.caption("Complete the bank change controls: callback, contact, and a second, different approver.")
         with st.expander("Full stage-by-stage trace"):
             trace(rec)
 
@@ -480,7 +540,8 @@ def page_review():
 BATCH = ["01_happy_acme.pdf", "02_split_part1_brightpath.pdf", "03_split_part2_brightpath.pdf",
          "05_scanned_zenith_no_po.pdf", "04_duplicate_acme_resend.pdf", "06_bank_change_zenith.pdf",
          "07_missing_invoice_no.pdf", "08_lines_dont_add_up.pdf", "09_grand_total_no_decimals.pdf",
-         "10_near_duplicate_sunrise.pdf", "11_photo_coastal.jpg"]
+         "10_near_duplicate_sunrise.pdf", "11_photo_coastal.jpg", "12_credit_note_sunrise.pdf",
+         "13_usd_zenith.pdf", "14_name_gstin_mismatch.pdf"]
 
 
 def run_batch():
@@ -501,6 +562,26 @@ def run_batch():
     ss["flash"] = (f"Processed {sum(tally.values())} invoices: {tally['APPROVE']} approved, "
                    f"{tally['HOLD']} on hold, {tally['REJECT']} rejected.")
     st.rerun()
+
+
+NOT_PAYABLE = {"CREDIT_NOTE", "AMOUNT_INVALID", "CURRENCY_MISMATCH"}
+
+
+def rupee_value(r):
+    """The run's amount in rupees for money totals: 0 for credit notes, zero bills and foreign currency
+    (they're not rupee payables, so they mustn't inflate '₹ on hold' or '₹ approved')."""
+    if set(r.get("reason_codes") or []) & NOT_PAYABLE or (r.get("total") or 0) <= 0:
+        return 0.0
+    return float(r["total"])
+
+
+def pay_by_label(r):
+    """MSME pay-by date with a warning when it's close or past."""
+    d = V.to_date(r.get("pay_by"))
+    if not d:
+        return "—"
+    left = (d - V.today_local()).days
+    return f"{'⚠️ ' if left <= 7 else ''}{d:%d %b}" + (f" ({left} d)" if left >= 0 else f" (overdue {-left} d)")
 
 
 def tile(label, value, sub="", tone=None):
@@ -534,8 +615,9 @@ def page_dashboard():
             st.markdown("<div class='page-sub'>No invoices processed yet.</div>", unsafe_allow_html=True)
         with st.container(border=True):
             section("Nothing to show yet",
-                    "Run the bundled sample inbox to fill this page: 11 invoices across three layouts, a scan "
-                    "and a phone photo, covering the happy path and every edge case. It takes a few seconds.")
+                    f"Run the bundled sample inbox to fill this page: {len(BATCH)} documents across three layouts, "
+                    "a scan, a phone photo, a credit note and a USD invoice, covering the happy path and every edge "
+                    "case. It takes a few seconds.")
             c1, c2, _ = st.columns([0.32, 0.25, 0.43])
             if c1.button(f"Process the sample inbox ({len(BATCH)})", type="primary", width="stretch"):
                 run_batch()
@@ -544,7 +626,8 @@ def page_dashboard():
 
     df = pd.DataFrame(all_runs)
     n = len(df)
-    total = df["total"].fillna(0)
+    df["total_inr"] = [rupee_value(r) for r in all_runs]
+    total = df["total_inr"]
     started = pd.to_datetime(df["started_at"], errors="coerce")
     fin = df["final_decision"].value_counts()
     sysd = df["decision"].value_counts()
@@ -555,11 +638,17 @@ def page_dashboard():
         st.markdown(f"<div class='page-sub'>{n} invoices · {started.min():%d %b %H:%M} – {started.max():%d %b %H:%M}"
                     f" · reader: {ENGINE_LABEL[ss['engine']]}</div>", unsafe_allow_html=True)
     with actions:
-        a1, a2 = st.columns(2)
+        a1, a2, a3 = st.columns(3)
         a1.button(f"Work the queue ({len(open_holds)})", type="primary", width="stretch",
                   on_click=goto, args=("Review queue",), disabled=not open_holds)
-        if a2.button("Process sample inbox", width="stretch",
-                     help="Runs the 11 bundled invoices again (duplicates will now be caught)."):
+        pay = pd.DataFrame(db.payment_rows(con))
+        a2.download_button("⬇ Payment file", pay.to_csv(index=False).encode() if not pay.empty else b"",
+                           f"payment_file_{V.today_local():%Y%m%d}.csv", "text/csv", width="stretch",
+                           disabled=pay.empty,
+                           help="Approved invoices as a bank-upload / ERP file (mock): net of TDS, the account to pay, "
+                                "who approved, MSME pay-by date.")
+        if a3.button("Sample inbox", width="stretch",
+                     help=f"Runs the {len(BATCH)} bundled invoices again (duplicates will now be caught)."):
             run_batch()
 
     tiles([("Invoices processed", f"{n}",
@@ -576,7 +665,10 @@ def page_dashboard():
             charts.CRITICAL),
            ("AI fallback rate", charts.pct(ai_n / n),
             f"AI read {ai_n} of {n}" if api_key or ai_n else "AI fallback off (no key)"),
-           ("Avg processing time", f"{secs.mean():.1f} s", f"median {secs.median():.1f} s · slowest {secs.max():.1f} s")])
+           ("Clerk time saved (est.)",
+            f"{(sysd.get('APPROVE', 0) + sysd.get('REJECT', 0)) * config.MANUAL_MINUTES_PER_INVOICE / 60:.1f} h",
+            f"{sysd.get('APPROVE', 0) + sysd.get('REJECT', 0)} decided by rules × {config.MANUAL_MINUTES_PER_INVOICE} "
+            f"min by hand (assumed) · avg run {secs.mean():.1f} s")])
 
     st.write("")
     with st.container(border=True):
@@ -588,7 +680,7 @@ def page_dashboard():
                                        "After review": [int(fin.get(k, 0)) for k in ("APPROVE", "HOLD", "REJECT")]}),
                          hide_index=True, width="stretch")
 
-    ex = [{"code": c, "value": r["total"] or 0} for r in all_runs for c in (r["reason_codes"] or [])]
+    ex = [{"code": c, "value": rupee_value(r)} for r in all_runs for c in (r["reason_codes"] or [])]
     with st.container(border=True):
         if not ex:
             section("Where the manual work comes from", "No exceptions yet: every invoice went straight through.")
@@ -627,15 +719,15 @@ def page_dashboard():
             st.markdown("<div class='empty'>✅ Queue is clear.</div>", unsafe_allow_html=True)
         else:
             oldest = min(open_holds, key=lambda r: r["id"])
+            soon = [r for r in open_holds if r.get("pay_by") and
+                    (V.to_date(r["pay_by"]) - V.today_local()).days <= 7]
             tiles([("Waiting", f"{len(open_holds)}", "invoices", charts.WARNING),
                    ("On hold", charts.inr_compact(held_value), "not yet paid"),
                    ("Oldest", ago(oldest["started_at"]), f"run #{oldest['id']}"),
-                   ("Most common reason", config.REASON_CODES.get(Counter(
-                       c for r in open_holds for c in (r["reason_codes"] or [])).most_common(1)[0][0], "—")
-                    if any(r["reason_codes"] for r in open_holds) else "—", "across open holds")])
+                   ("MSME due ≤ 7 days", f"{len(soon)}", "legal 45-day limit", charts.CRITICAL if soon else None)])
             st.write("")
             h = pd.DataFrame([{"Run": r["id"], "Waiting": ago(r["started_at"]), "Vendor": r["vendor_name"] or "?",
-                               "Total": charts.inr_full(r["total"]),
+                               "Total": charts.inr_full(r["total"]), "Pay by": pay_by_label(r),
                                "Why": ", ".join(config.REASON_CODES.get(c, c) for c in (r["reason_codes"] or []))}
                               for r in sorted(open_holds, key=lambda r: r["id"])])
             st.dataframe(h, hide_index=True, width="stretch", column_config={
@@ -647,7 +739,7 @@ def page_dashboard():
         rows = []
         for vname, g in df.groupby(df["vendor_name"].fillna("(unknown vendor)")):
             codes = Counter(c for rc in g["reason_codes"] for c in (rc or []))
-            rows.append({"Vendor": vname, "Invoices": len(g), "Value": charts.inr_full(g["total"].fillna(0).sum()),
+            rows.append({"Vendor": vname, "Invoices": len(g), "Value": charts.inr_full(g["total_inr"].sum()),
                          "Straight-through": round(100 * (g["decision"] == "APPROVE").mean()),
                          "Top reason": config.REASON_CODES.get(codes.most_common(1)[0][0], "") if codes else "—"})
         st.dataframe(pd.DataFrame(rows).sort_values("Invoices", ascending=False), hide_index=True, width="stretch",
@@ -755,4 +847,4 @@ def page_how():
 
 
 {"Process": page_process, "Review queue": page_review, "Dashboard": page_dashboard,
- "Reference data": page_reference, "How it works": page_how}[ss["nav"]]()
+ "Reference data": page_reference, "How it works": page_how}[ss["page"]]()

@@ -1,0 +1,41 @@
+{
+  "vendor_name": "Zenith IT Services Pvt Ltd",
+  "vendor_gstin": "07AACCZ9012M1ZY",
+  "vendor_bank_account": "00112233445566",
+  "vendor_ifsc": "ICIC0000789",
+  "invoice_number": "ZIT-USD-0042",
+  "invoice_date": "2026-11-27",
+  "due_date": "2026-12-27",
+  "po_number": "PO-2026-1004",
+  "line_items": [
+    {
+      "description": "Cloud backup licence, annual (50 seats)",
+      "quantity": 50,
+      "unit_price": 24,
+      "amount": 1200
+    }
+  ],
+  "subtotal": 1200,
+  "tax_amount": 216.0,
+  "tax_description": "IGST @ 18%",
+  "tax_type": "IGST",
+  "total_amount": 1416.0,
+  "is_scanned": false,
+  "is_invoice": true,
+  "currency": "USD",
+  "document_type": "invoice",
+  "field_confidence": {
+    "vendor_name": 0.99,
+    "vendor_gstin": 0.99,
+    "invoice_number": 0.99,
+    "invoice_date": 0.99,
+    "due_date": 0.99,
+    "po_number": 0.99,
+    "vendor_bank_account": 0.99,
+    "vendor_ifsc": 0.99,
+    "subtotal": 0.99,
+    "tax_amount": 0.99,
+    "total_amount": 0.99
+  },
+  "extraction_notes": "Amounts in USD."
+}

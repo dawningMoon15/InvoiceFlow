@@ -1,0 +1,41 @@
+{
+  "vendor_name": "BrightPath Logistics LLP",
+  "vendor_gstin": "27AABCA1234F1Z9",
+  "vendor_bank_account": "50100234564521",
+  "vendor_ifsc": "HDFC0001234",
+  "invoice_number": "BP/26/0490",
+  "invoice_date": "2026-11-29",
+  "due_date": "2026-12-29",
+  "po_number": "PO-2026-1002",
+  "line_items": [
+    {
+      "description": "FTL freight, Hoskote DC to stores (Dec advance)",
+      "quantity": 4,
+      "unit_price": 12500,
+      "amount": 50000
+    }
+  ],
+  "subtotal": 50000,
+  "tax_amount": 9000.0,
+  "tax_description": "IGST @ 18%",
+  "tax_type": "IGST",
+  "total_amount": 59000.0,
+  "is_scanned": false,
+  "is_invoice": true,
+  "currency": "INR",
+  "document_type": "invoice",
+  "field_confidence": {
+    "vendor_name": 0.99,
+    "vendor_gstin": 0.99,
+    "invoice_number": 0.99,
+    "invoice_date": 0.99,
+    "due_date": 0.99,
+    "po_number": 0.99,
+    "vendor_bank_account": 0.99,
+    "vendor_ifsc": 0.99,
+    "subtotal": 0.99,
+    "tax_amount": 0.99,
+    "total_amount": 0.99
+  },
+  "extraction_notes": "Name says BrightPath; GSTIN and bank are Acme's."
+}

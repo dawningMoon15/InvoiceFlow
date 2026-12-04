@@ -24,6 +24,7 @@ import validators as V  # noqa: E402
 
 FIELDS = ["vendor_name", "vendor_gstin", "invoice_number", "invoice_date", "due_date", "po_number",
           "vendor_bank_account", "vendor_ifsc", "subtotal", "tax_amount", "total_amount", "tax_type",
+          "currency", "document_type",
           "line_items_total"]          # sum of the line amounts read (catches dropped/extra rows)
 GT = os.path.join(ROOT, "tests", "ground_truth")
 HOLDOUT = os.path.join(ROOT, "tests", "holdout")      # layouts never used to tune the reader
@@ -104,6 +105,8 @@ def main():
             except Exception as e:
                 x, meta, err = {}, {}, str(e)
             ms = int((time.time() - t0) * 1000)
+            if x.get("vendor_name_printed"):        # score the name as printed, not the master lookup
+                x = dict(x, vendor_name=x["vendor_name_printed"])
             for d in (x, gt):
                 amts = [i.get("amount") for i in d.get("line_items") or [] if i.get("amount") is not None]
                 d["line_items_total"] = round(sum(amts), 2) if amts else None

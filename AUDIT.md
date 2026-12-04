@@ -103,3 +103,15 @@ Legend: **PASS** meets the requirement · **PARTIAL** works but has a gap a grad
 | Rehearsed demo inputs and order | Done | README "Demo order", `DEMO_SCRIPT.md` |
 | No Zamp/Pace tooling | Done | Python, Streamlit, pdfplumber, Tesseract, optional Gemini |
 \* R4 is measured on synthetic invoices only (100% on 12 samples and on 3 holdout invoices after one bug fix; first holdout run 97.2%). Real vendor PDFs will score lower; see `DECISIONS.md` #19.
+
+
+## 5. Red-team round (grill review) - what changed
+
+Probes found and fixed: credit note approved for payment (now HOLD, never billed), USD approved as INR (now HOLD),
+name/GSTIN impersonation passed (now HOLD), TDS ignored (net payable computed), UTC timestamps (IST), bank-change
+approvable by one person typing a note (callback + second approver enforced), no output after APPROVE (payment
+file), one-click public reset (confirmation). Stress test after the changes: 68 degraded documents, **0 wrong
+payment fields approved**, 0 genuine invoices rejected.
+
+Still open, by design, for "what I'd build next": goods-receipt (3-way) matching, GSTR-2B / IRN checks, logins and
+approval limits, AP-inbox ingestion, ERP write-back, TDS thresholds.

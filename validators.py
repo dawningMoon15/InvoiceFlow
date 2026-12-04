@@ -231,3 +231,54 @@ def tax_type_from_text(s):
     if "CGST" in t or "SGST" in t or "UTGST" in t:
         return "CGST+SGST"
     return None
+
+
+# --------------------------------------------------------------------------- currency
+_CURRENCY_MARKERS = [            # (ISO code, pattern) - checked on the total line first, then the whole page
+    ("USD", r"US\$|\bUSD\b|\$"),
+    ("EUR", r"€|\bEUR\b"),
+    ("GBP", r"£|\bGBP\b"),
+    ("AED", r"\bAED\b|\bDhs?\b"),
+    ("INR", r"₹|\bRs\.?(?=\s|\d|$)|\bINR\b"),
+]
+ISO_CURRENCY = {"₹": "INR", "RS": "INR", "RS.": "INR", "RUPEES": "INR", "INR": "INR", "$": "USD", "US$": "USD",
+                "USD": "USD", "€": "EUR", "EUR": "EUR", "£": "GBP", "GBP": "GBP", "AED": "AED"}
+
+
+def detect_currency(text, total_line=None):
+    """ISO currency of an invoice from the markers printed on it. The total line wins
+    (that's the amount we'd pay); otherwise the most frequent marker; default INR."""
+    for scope in ([total_line] if total_line else []) + [text or ""]:
+        counts = {code: len(re.findall(p, scope)) for code, p in _CURRENCY_MARKERS}
+        best = max(counts, key=counts.get)
+        if counts[best]:
+            return best
+    return "INR"
+
+
+def iso_currency(value):
+    """'Rs.' / '₹' / 'usd' / 'US$' -> ISO code (None if unknown/blank)."""
+    if not value:
+        return None
+    v = str(value).strip().upper()
+    return ISO_CURRENCY.get(v, v if re.fullmatch(r"[A-Z]{3}", v) else None)
+
+
+# --------------------------------------------------------------------------- local time
+def _tz():
+    from datetime import timedelta, timezone
+    try:
+        import config
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(config.TIMEZONE)
+    except Exception:                                    # no tz database: IST is a fixed offset
+        return timezone(timedelta(hours=5, minutes=30))
+
+
+def now_local():
+    """Current time in the business timezone (IST), as a naive datetime for storage/display."""
+    return datetime.now(_tz()).replace(tzinfo=None)
+
+
+def today_local():
+    return now_local().date()

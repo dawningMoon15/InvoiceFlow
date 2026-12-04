@@ -39,7 +39,10 @@ Rules:
 - tax_amount: total of all tax lines (e.g. CGST + SGST). If tax is not shown separately, null.
 - tax_description: the tax line labels as printed (e.g. "CGST 9% + SGST 9%").
 - vendor_bank_account / vendor_ifsc: the account the vendor asks to be paid into.
-- is_invoice: false if this document is not an invoice/bill at all.
+- is_invoice: false if this document is not an invoice/bill/credit note at all.
+- document_type: "credit_note" if the document is a credit note / credit memo, "invoice" for an
+  invoice or bill, "other" for anything else.
+- currency: the ISO code of the currency the amounts are in (e.g. INR, USD), as printed.
 - field_confidence: your confidence 0.0-1.0 that each value is correct (0 for null fields).
 - extraction_notes: one or two short sentences on anything unusual (scan quality, notes
   printed on the invoice such as a bank account change, missing fields, etc.).
@@ -57,6 +60,7 @@ SCHEMA = {
             "description": _str, "quantity": _num, "unit_price": _num, "amount": _num}}},
         "subtotal": _num, "tax_amount": _num, "tax_description": _str, "total_amount": _num,
         "is_scanned": {"type": "BOOLEAN"}, "is_invoice": {"type": "BOOLEAN"},
+        "document_type": {"type": "STRING", "enum": ["invoice", "credit_note", "other"]},
         "field_confidence": {"type": "OBJECT", "properties": {k: {"type": "NUMBER"} for k in FIELDS}},
         "extraction_notes": _str,
     },
@@ -196,7 +200,11 @@ def normalise_ai(data):
     x["line_items"] = items
     x["tax_description"] = data.get("tax_description")
     x["tax_type"] = V.tax_type_from_text(data.get("tax_description"))
-    x["currency"] = data.get("currency") or "INR"
+    x["currency"] = V.iso_currency(data.get("currency")) or "INR"
+    x["document_type"] = "credit_note" if (data.get("document_type") == "credit_note"
+                                           or (x.get("total_amount") or 0) < 0) else "invoice"
+    x["vendor_name_printed"] = x.get("vendor_name")
+    x["vendor_name_printed_conf"] = 0.85 if x.get("vendor_name") else 0.0
     x["is_scanned"] = bool(data.get("is_scanned"))
     x["is_invoice"] = data.get("is_invoice", True) is not False
     fc = data.get("field_confidence") or {}
@@ -348,7 +356,16 @@ def merge(local, ai):
         x["line_items"] = local.get("line_items") or []
     x["tax_type"] = local.get("tax_type") or ai.get("tax_type")
     x["tax_description"] = local.get("tax_description") or ai.get("tax_description")
-    x["currency"] = local.get("currency") or ai.get("currency") or "INR"
+    lcur, acur = local.get("currency") or "INR", ai.get("currency") or "INR"
+    x["currency"] = lcur if lcur == acur else (lcur if lcur != "INR" else acur)   # disagree: keep the non-INR one
+    if lcur != acur:
+        conflicts.append({"field": "currency", "local": lcur, "ai": acur, "critical": False,
+                          "kept": "local" if x["currency"] == lcur else "AI"})
+    x["document_type"] = "credit_note" if "credit_note" in (local.get("document_type"), ai.get("document_type")) \
+        else "invoice"
+    x["vendor_name_printed"] = local.get("vendor_name_printed") or ai.get("vendor_name_printed")
+    x["vendor_name_printed_conf"] = local.get("vendor_name_printed_conf") if local.get("vendor_name_printed") \
+        else ai.get("vendor_name_printed_conf", 0.0)
     x["is_scanned"] = bool(local.get("is_scanned"))
     x["is_invoice"] = bool(local.get("is_invoice")) or bool(ai.get("is_invoice"))
     x["read_quality"] = local.get("read_quality")

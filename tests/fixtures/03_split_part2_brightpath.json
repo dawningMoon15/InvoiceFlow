@@ -7,7 +7,6 @@
   "invoice_date": "2026-11-28",
   "due_date": "2026-12-28",
   "po_number": "PO-2026-1002",
-  "currency": "INR",
   "line_items": [
     {
       "description": "FTL freight, Hoskote DC to stores (16-30 Nov)",
@@ -23,6 +22,8 @@
   "total_amount": 295000.0,
   "is_scanned": false,
   "is_invoice": true,
+  "currency": "INR",
+  "document_type": "invoice",
   "field_confidence": {
     "vendor_name": 0.99,
     "vendor_gstin": 0.99,

@@ -7,7 +7,6 @@
   "invoice_date": "2026-11-05",
   "due_date": "2026-12-05",
   "po_number": "PO-2026-1005",
-  "currency": "INR",
   "line_items": [
     {
       "description": "Corrugated carton 5-ply 18x12x12 in",
@@ -23,6 +22,8 @@
   "total_amount": 177000.0,
   "is_scanned": false,
   "is_invoice": true,
+  "currency": "INR",
+  "document_type": "invoice",
   "field_confidence": {
     "vendor_name": 0.99,
     "vendor_gstin": 0.99,

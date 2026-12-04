@@ -147,6 +147,51 @@ Each entry: **Decision** · **Why** · **Rejected** · **Trade-off**.
 - **Rejected:** Rejecting on any unmatched name.
 - **Trade-off:** A genuinely unknown vendor sending a terrible scan now costs a human look instead of an automatic reject.
 
+### 26. Credit notes and zero bills are never payable
+- **Decision:** `document_type` (built-in: "credit note/memo" or a negative total; AI: schema field) → HOLD `CREDIT_NOTE` / `AMOUNT_INVALID`; PO matching and amount checks skip them; `db.add_billing` refuses amounts ≤ 0 and `db.review` refuses to approve them.
+- **Why (found by a probe):** a credit note was APPROVED "for payment" and drove PO billing negative, silently creating budget headroom.
+- **Rejected:** treating credits as negative invoices against the PO.
+- **Trade-off:** credit offsets are left to AP (not automated).
+
+### 27. Non-INR invoices hold
+- **Decision:** currency read from markers on the total line (else the page); anything but INR → HOLD `CURRENCY_MISMATCH`, no PO amount comparison. Readers disagreeing on currency keep the non-INR value.
+- **Why (found by a probe):** a $1,420 invoice was approved as ₹1,420.
+- **Rejected:** auto-converting at a daily rate (the contract rate is what matters, and it's not in our data).
+- **Trade-off:** every foreign invoice needs a person.
+
+### 28. The printed name must agree with the GSTIN's owner
+- **Decision:** the reader keeps `vendor_name_printed` separately from the master-resolved name; after a GSTIN match, a printed name that matches *another* vendor → HOLD `VENDOR_NAME_MISMATCH`; a merely different trade name → WARN.
+- **Why (found by a probe):** "BrightPath" on Acme's GSTIN and bank passed silently: a classic impersonation pattern.
+- **Rejected:** HOLD on any name difference (legal vs trade names would flood the queue).
+- **Trade-off:** an unrelated wrong name only warns; the GSTIN + bank checks still protect payment.
+
+### 29. All times in IST
+- **Decision:** `validators.now_local()` (zoneinfo, fixed +05:30 fallback) everywhere a timestamp or "today" is taken.
+- **Why:** Streamlit Cloud runs in UTC; the live dashboard showed 02:00 at 07:30 IST.
+- **Trade-off:** a single-timezone app; multi-entity clients would need per-entity zones.
+
+### 30. Bank-change approvals need a callback and a second person
+- **Decision:** approving a `BANK_MISMATCH` hold requires: confirmed callback on a number already on file, who confirmed it, which account to pay, and a second approver whose name differs from the reviewer's. Enforced in `db.review` (the UI only mirrors it); stored on the run and in the payment file.
+- **Why:** the CFO's first question; one person typing "ok" was enough before.
+- **Rejected:** blocking approval entirely (the user chose to keep a controlled path); real logins (out of scope for the demo).
+- **Trade-off:** without authentication the second name is an attestation, not proof of identity.
+
+### 31. TDS and net payable
+- **Decision:** vendor master carries `tds_section`/`tds_rate`; TDS on the taxable value excluding GST (CBDT circular 23/2017), shown as PASS `TDS_APPLIED` with net payable. PO billing stays gross.
+- **Why:** paying the gross invoice overpays the vendor and leaves the buyer liable for the TDS.
+- **Rejected:** reading TDS from the invoice (vendors rarely print it correctly).
+- **Trade-off:** thresholds (194C ₹30k/₹1L), lower-deduction certificates and 194Q are out of scope.
+
+### 32. Payment file, protected reset, MSME pay-by, ROI tile, data notices
+- **Decision:** CSV of approved invoices (net payable, account, approvers, MSME pay-by); Reset behind a confirmation; MSME vendors get a 45-day pay-by date (WARN ≤ 7 days); dashboard shows estimated clerk time saved (12 min/invoice, an explicit assumption); notices that free-tier Gemini may use data and that demo uploads are shared, plus `INVOICEFLOW_NO_AI`.
+- **Why:** answers "then what?", protects a live demo, and addresses the client's legal and privacy questions.
+- **Trade-off:** the payment file is a mock format, not a specific bank's.
+
+### 33. Navigation that survives a changing badge
+- **Decision:** the current page lives in `ss["page"]`; the sidebar radio is keyed by the hold count and re-initialises from it.
+- **Why (found in browser testing):** approving an invoice changed the "· N waiting" label, Streamlit treated the radio as new, and the reviewer was thrown back to the Process page.
+- **Trade-off:** slightly more navigation code.
+
 ### 20. Free stack only
 - **Decision:** pdfplumber + Tesseract + Poppler (packages.txt), optional free Gemini key, SQLite, Streamlit Community Cloud.
 - **Why:** Brief constraint; also zero marginal cost per invoice when the AI isn't needed.

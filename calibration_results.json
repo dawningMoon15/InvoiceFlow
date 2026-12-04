@@ -1,72 +1,72 @@
 {
   "engine": "built-in",
-  "documents": 56,
-  "field_slots": 616,
-  "returned": 339,
+  "documents": 68,
+  "field_slots": 748,
+  "returned": 425,
   "reliability": [
     {
       "band": "0.00-0.50",
-      "n": 38,
-      "correct": 7,
-      "accuracy": 0.18421052631578946,
-      "ci_low": 0.0922164845325749,
-      "ci_high": 0.33419168341511346,
-      "mean_conf": 0.27526315789473693
+      "n": 54,
+      "correct": 10,
+      "accuracy": 0.18518518518518517,
+      "ci_low": 0.10382574505942958,
+      "ci_high": 0.30836202291379383,
+      "mean_conf": 0.29129629629629633
     },
     {
       "band": "0.50-0.75",
-      "n": 84,
-      "correct": 63,
-      "accuracy": 0.75,
-      "ci_low": 0.6478552553489343,
-      "ci_high": 0.830278111984994,
-      "mean_conf": 0.6311904761904757
+      "n": 101,
+      "correct": 71,
+      "accuracy": 0.7029702970297029,
+      "ci_low": 0.60774775180196,
+      "ci_high": 0.7833183898822569,
+      "mean_conf": 0.6266336633663364
     },
     {
       "band": "0.75-0.90",
-      "n": 93,
-      "correct": 90,
-      "accuracy": 0.967741935483871,
-      "ci_low": 0.9094046653225201,
-      "ci_high": 0.9889695870648839,
-      "mean_conf": 0.8318279569892475
+      "n": 115,
+      "correct": 111,
+      "accuracy": 0.9652173913043478,
+      "ci_low": 0.9139657463817712,
+      "ci_high": 0.9863923773728736,
+      "mean_conf": 0.8306086956521741
     },
     {
       "band": "0.90-0.95",
-      "n": 85,
-      "correct": 84,
-      "accuracy": 0.9882352941176471,
-      "ci_low": 0.9363267530020379,
-      "ci_high": 0.9979202664122908,
-      "mean_conf": 0.9177647058823527
+      "n": 104,
+      "correct": 103,
+      "accuracy": 0.9903846153846154,
+      "ci_low": 0.9475309933230526,
+      "ci_high": 0.998300670895579,
+      "mean_conf": 0.9173076923076926
     },
     {
       "band": "0.95-0.99",
-      "n": 29,
-      "correct": 29,
-      "accuracy": 1.0,
-      "ci_low": 0.8830264055344442,
-      "ci_high": 1.0000000000000002,
-      "mean_conf": 0.9634482758620689
+      "n": 40,
+      "correct": 39,
+      "accuracy": 0.975,
+      "ci_low": 0.8711834051199223,
+      "ci_high": 0.9955732825922052,
+      "mean_conf": 0.96425
     },
     {
       "band": "0.99",
-      "n": 10,
-      "correct": 10,
+      "n": 11,
+      "correct": 11,
       "accuracy": 1.0,
-      "ci_low": 0.7224598312333834,
+      "ci_low": 0.7411599827511859,
       "ci_high": 1.0,
-      "mean_conf": 0.99
+      "mean_conf": 0.9900000000000001
     }
   ],
-  "ece": 0.09802359882005915,
+  "ece": 0.08719999999999992,
   "gate": 0.75,
-  "passed_gate": 217,
-  "silent_errors": 4,
-  "critical_passed_gate": 122,
-  "critical_silent_errors": 1,
-  "wrong_total": 56,
-  "wrong_caught_by_low_score": 52,
+  "passed_gate": 270,
+  "silent_errors": 6,
+  "critical_passed_gate": 149,
+  "critical_silent_errors": 3,
+  "wrong_total": 80,
+  "wrong_caught_by_low_score": 74,
   "silent_examples": [
     {
       "doc": "02_split_part1_brightpath",
@@ -102,12 +102,34 @@
       "source": "local"
     },
     {
+      "doc": "13_usd_zenith",
+      "level": "harsh",
+      "field": "po_number",
+      "got": "2028-1004",
+      "want": "PO-2026-1004",
+      "conf": 0.84,
+      "returned": true,
+      "correct": false,
+      "source": "local"
+    },
+    {
+      "doc": "14_name_gstin_mismatch",
+      "level": "mild",
+      "field": "vendor_name",
+      "got": "Acme Office Supplies Pvt Ltd",
+      "want": "BrightPath Logistics LLP",
+      "conf": 0.98,
+      "returned": true,
+      "correct": false,
+      "source": "local"
+    },
+    {
       "doc": "H2_keyvalue_acme",
       "level": "medium",
       "field": "subtotal",
       "got": 400.0,
       "want": 37400,
-      "conf": 0.86,
+      "conf": 0.87,
       "returned": true,
       "correct": false,
       "source": "local"
@@ -115,9 +137,9 @@
   ],
   "decisions": {
     "APPROVE": 6,
-    "HOLD": 50,
+    "HOLD": 62,
     "REJECT": 0
   },
-  "docs_with_wrong_payment_field": 30,
+  "docs_with_wrong_payment_field": 40,
   "unsafe_approvals": []
 }

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-04 07:32:22",
+  "generated_at": "2026-12-04 08:16:37",
   "fields": [
     "vendor_name",
     "vendor_gstin",
@@ -13,17 +13,19 @@
     "tax_amount",
     "total_amount",
     "tax_type",
+    "currency",
+    "document_type",
     "line_items_total"
   ],
   "engines": {
     "built-in": {
       "overall_accuracy": 1.0,
-      "correct": 156,
-      "of": 156,
+      "correct": 225,
+      "of": 225,
       "accuracy_on_new_layouts": 1.0,
       "holdout_accuracy": 1.0,
-      "holdout_correct": 39,
-      "holdout_of": 39,
+      "holdout_correct": 45,
+      "holdout_of": 45,
       "per_field": {
         "vendor_name": 1.0,
         "vendor_gstin": 1.0,
@@ -37,101 +39,127 @@
         "tax_amount": 1.0,
         "total_amount": 1.0,
         "tax_type": 1.0,
+        "currency": 1.0,
+        "document_type": 1.0,
         "line_items_total": 1.0
       },
       "per_file": {
         "01_happy_acme": {
-          "correct": 13,
-          "of": 13,
-          "ms": 36,
+          "correct": 15,
+          "of": 15,
+          "ms": 44,
           "layout": "classic",
           "ai_called": false,
           "error": null
         },
         "02_split_part1_brightpath": {
-          "correct": 13,
-          "of": 13,
-          "ms": 8,
+          "correct": 15,
+          "of": 15,
+          "ms": 15,
           "layout": "classic",
           "ai_called": false,
           "error": null
         },
         "03_split_part2_brightpath": {
-          "correct": 13,
-          "of": 13,
-          "ms": 7,
+          "correct": 15,
+          "of": 15,
+          "ms": 15,
           "layout": "classic",
           "ai_called": false,
           "error": null
         },
         "04_duplicate_acme_resend": {
-          "correct": 13,
-          "of": 13,
-          "ms": 5,
+          "correct": 15,
+          "of": 15,
+          "ms": 14,
           "layout": "minimal",
           "ai_called": false,
           "error": null
         },
         "05_scanned_zenith_no_po": {
-          "correct": 13,
-          "of": 13,
-          "ms": 2885,
+          "correct": 15,
+          "of": 15,
+          "ms": 2952,
           "layout": "minimal (scan)",
           "ai_called": false,
           "error": null
         },
         "06_bank_change_zenith": {
-          "correct": 13,
-          "of": 13,
-          "ms": 8,
+          "correct": 15,
+          "of": 15,
+          "ms": 15,
           "layout": "classic",
           "ai_called": false,
           "error": null
         },
         "07_missing_invoice_no": {
-          "correct": 13,
-          "of": 13,
-          "ms": 8,
+          "correct": 15,
+          "of": 15,
+          "ms": 21,
           "layout": "columns",
           "ai_called": false,
           "error": null
         },
         "08_lines_dont_add_up": {
-          "correct": 13,
-          "of": 13,
-          "ms": 12,
+          "correct": 15,
+          "of": 15,
+          "ms": 16,
           "layout": "columns",
           "ai_called": false,
           "error": null
         },
         "09_grand_total_no_decimals": {
-          "correct": 13,
-          "of": 13,
-          "ms": 7,
+          "correct": 15,
+          "of": 15,
+          "ms": 14,
           "layout": "classic",
           "ai_called": false,
           "error": null
         },
         "10_near_duplicate_sunrise": {
-          "correct": 13,
-          "of": 13,
-          "ms": 8,
+          "correct": 15,
+          "of": 15,
+          "ms": 14,
           "layout": "classic",
           "ai_called": false,
           "error": null
         },
         "11_photo_coastal": {
-          "correct": 13,
-          "of": 13,
-          "ms": 557,
+          "correct": 15,
+          "of": 15,
+          "ms": 573,
           "layout": "columns (photo)",
           "ai_called": false,
           "error": null
         },
-        "R5_multipage_sunrise": {
-          "correct": 13,
-          "of": 13,
+        "12_credit_note_sunrise": {
+          "correct": 15,
+          "of": 15,
           "ms": 16,
+          "layout": "?",
+          "ai_called": false,
+          "error": null
+        },
+        "13_usd_zenith": {
+          "correct": 15,
+          "of": 15,
+          "ms": 14,
+          "layout": "?",
+          "ai_called": false,
+          "error": null
+        },
+        "14_name_gstin_mismatch": {
+          "correct": 15,
+          "of": 15,
+          "ms": 15,
+          "layout": "?",
+          "ai_called": false,
+          "error": null
+        },
+        "R5_multipage_sunrise": {
+          "correct": 15,
+          "of": 15,
+          "ms": 24,
           "layout": "classic (2 pages)",
           "ai_called": false,
           "error": null

@@ -7,7 +7,6 @@
   "invoice_date": "2026-11-21",
   "due_date": null,
   "po_number": null,
-  "currency": "INR",
   "line_items": [
     {
       "description": "Laptop provisioning & imaging - 40 units",
@@ -22,5 +21,7 @@
   "tax_type": "CGST+SGST",
   "total_amount": 236000.0,
   "is_scanned": true,
-  "is_invoice": true
+  "is_invoice": true,
+  "currency": "INR",
+  "document_type": "invoice"
 }

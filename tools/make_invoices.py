@@ -74,13 +74,14 @@ def truth(v, sub_printed, taxes, total, items, scanned=False):
     return {
         "vendor_name": v["vendor"], "vendor_gstin": v["gstin"], "vendor_bank_account": v["bank"],
         "vendor_ifsc": v["ifsc"], "invoice_number": v.get("inv_no"), "invoice_date": iso(v.get("date")),
-        "due_date": iso(v.get("due")), "po_number": v.get("po"), "currency": "INR",
+        "due_date": iso(v.get("due")), "po_number": v.get("po"),
         "line_items": [{"description": d, "quantity": q, "unit_price": r, "amount": round(q * r, 2)}
                        for d, q, r in items],
         "subtotal": sub_printed, "tax_amount": round(sum(a for _, a in taxes), 2),
         "tax_description": " + ".join(l for l, _ in taxes),
         "tax_type": "IGST" if "IGST" in taxes[0][0] else "CGST+SGST",
         "total_amount": total, "is_scanned": scanned, "is_invoice": True,
+        "currency": v.get("currency", "INR"), "document_type": v.get("document_type", "invoice"),
     }
 
 
@@ -88,6 +89,7 @@ def truth(v, sub_printed, taxes, total, items, scanned=False):
 def layout_classic(path, v):
     """Header band, itemised table (can run over pages), tax separated."""
     dec = v.get("decimals", True)
+    cur = v.get("currency", "INR")
     c = canvas.Canvas(path, pagesize=A4)
     W, H = A4
 
@@ -101,7 +103,7 @@ def layout_classic(path, v):
         c.drawString(18 * mm, H - 24 * mm, v["vendor_addr"])
         c.drawString(18 * mm, H - 29 * mm, f"GSTIN: {v['gstin']}")
         c.setFont("Helvetica-Bold", 22)
-        c.drawRightString(W - 18 * mm, H - 20 * mm, "TAX INVOICE")
+        c.drawRightString(W - 18 * mm, H - 20 * mm, v.get("title", "TAX INVOICE"))
         c.setFillColor(colors.black)
         if cont:
             c.setFont("Helvetica-Oblique", 9)
@@ -112,7 +114,7 @@ def layout_classic(path, v):
         c.rect(15 * mm, y - 2 * mm, W - 30 * mm, 8 * mm, fill=1, stroke=0)
         c.setFillColor(colors.black)
         c.setFont("Helvetica-Bold", 9)
-        for x, h in zip(cols, ["Description", "Qty", "Rate (INR)", "Amount (INR)"]):
+        for x, h in zip(cols, ["Description", "Qty", f"Rate ({cur})", f"Amount ({cur})"]):
             c.drawString(x * mm, y, h)
         c.setFont("Helvetica", 9)
 
@@ -125,7 +127,7 @@ def layout_classic(path, v):
         c.drawString(18 * mm, y - (5 + 4.5 * i) * mm, line)
     meta = []
     if v.get("inv_no"):
-        meta.append(("Invoice No:", v["inv_no"]))
+        meta.append((v.get("number_label", "Invoice No:"), v["inv_no"]))
     meta += [("Invoice Date:", v["date"]), ("Due Date:", v["due"])]
     if v.get("po"):
         meta.append(("PO Reference:", v["po"]))
@@ -161,7 +163,7 @@ def layout_classic(path, v):
     y -= 12 * mm
     c.line(120 * mm, y + 6 * mm, W - 15 * mm, y + 6 * mm)
     rows = [("Subtotal", printed_sub, False)] + [(l, a, False) for l, a in taxes] + \
-           [(v.get("total_label", "TOTAL (INR)"), total, True)]
+           [(v.get("total_label", f"TOTAL ({cur})"), total, True)]
     for label, val, bold in rows:
         c.setFont("Helvetica-Bold" if bold else "Helvetica", 10 if bold else 9)
         c.drawString(120 * mm, y, label)
@@ -614,6 +616,25 @@ def main():
         make_photo(clean, p("11_photo_coastal.jpg"))
     gt["is_scanned"] = True
     save_truth("11_photo_coastal.jpg", gt, "Phone photo: tilted, uneven lighting.", conf=0.9)
+
+    # 12. (new) Credit note: must never be "approved for payment"
+    gt = layout_classic(p("12_credit_note_sunrise.pdf"), dict(SUNRISE, title="CREDIT NOTE", number_label="Credit Note No:",
+        document_type="credit_note", inv_no="SPPL/CN/2026/014", date="26-Nov-2026", due="26-Dec-2026",
+        po="PO-2026-1005", decimals=False,
+        lines=[("Credit: damaged cartons returned (ref SPPL/2026/311)", 150, 100)]))
+    save_truth("12_credit_note_sunrise.pdf", gt, "Credit note, not an invoice.")
+
+    # 13. (new) Invoice in USD: amounts can't be compared with INR POs
+    gt = layout_classic(p("13_usd_zenith.pdf"), dict(ZENITH, currency="USD", inv_no="ZIT-USD-0042",
+        date="27-Nov-2026", due="27-Dec-2026", po="PO-2026-1004",
+        lines=[("Cloud backup licence, annual (50 seats)", 50, 24)]))
+    save_truth("13_usd_zenith.pdf", gt, "Amounts in USD.")
+
+    # 14. (new) Headed with one vendor's name, but another vendor's GSTIN and bank (impersonation)
+    gt = layout_classic(p("14_name_gstin_mismatch.pdf"), dict(ACME, vendor=BRIGHT["vendor"],
+        vendor_addr=BRIGHT["vendor_addr"], inv_no="BP/26/0490", date="29-Nov-2026", due="29-Dec-2026",
+        po="PO-2026-1002", lines=[("FTL freight, Hoskote DC to stores (Dec advance)", 4, 12500)]))
+    save_truth("14_name_gstin_mismatch.pdf", gt, "Name says BrightPath; GSTIN and bank are Acme's.")
 
     # Robustness: multi-page invoice (Sunrise, second PO) + files that must not crash anything
     robustness_files()

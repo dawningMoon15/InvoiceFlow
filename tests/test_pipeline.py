@@ -31,6 +31,9 @@ EXPECTED = [
     ("09_grand_total_no_decimals.pdf", "APPROVE", []),
     ("10_near_duplicate_sunrise.pdf", "HOLD", ["NEAR_DUPLICATE"]),
     ("11_photo_coastal.jpg", "APPROVE", []),
+    ("12_credit_note_sunrise.pdf", "HOLD", ["CREDIT_NOTE"]),              # never "approved for payment"
+    ("13_usd_zenith.pdf", "HOLD", ["CURRENCY_MISMATCH"]),                 # USD isn't compared with INR POs
+    ("14_name_gstin_mismatch.pdf", "HOLD", ["VENDOR_NAME_MISMATCH", "PO_WRONG_VENDOR"]),   # impersonation
 ]
 
 
@@ -98,6 +101,39 @@ def main(local=False):
     g1, _ = db.review(con, hold["id"], "APPROVE", "", "PO-2026-1002")
     g2, m2 = db.review(con, hold["id"], "APPROVE", "ok", "PO-2026-1001")
     ok &= check(f"review guards (empty note / other vendor's PO refused): {m2}", not g1 and not g2)
+
+    # TDS: BrightPath freight 194C @2% on taxable 3,00,000
+    bp = next(r for r in reversed(db.runs(con)) if r["filename"].startswith("02"))
+    ok &= check(f"TDS on 02: {bp['tds_section']} {bp['tds_amount']:.0f}, net {bp['net_payable']:.0f}",
+                bp["tds_section"] == "194C" and bp["tds_amount"] == 6000 and bp["net_payable"] == 348000)
+
+    # Credit note: PO-1005 billing untouched by it, and it can't be approved
+    cn = next(r for r in db.runs(con) if r["filename"].startswith("12"))
+    g, m = db.review(con, cn["id"], "APPROVE", "trying", "PO-2026-1005", reviewer="A")
+    ok &= check(f"credit note can't be approved: {m}", not g)
+
+    # Bank change (06): blocked without controls, blocked with the same second name, allowed with full controls
+    bc = next(r for r in db.runs(con) if r["filename"].startswith("06"))
+    full = {"callback_confirmed": True, "callback_contact": "R. Mehta, +91 11 4000 1234 (master)",
+            "second_approver": "Priya (AP manager)", "pay_to": "invoice"}
+    g1, m1 = db.review(con, bc["id"], "APPROVE", "ok", "PO-2026-1004", reviewer="Navya")
+    g2, m2 = db.review(con, bc["id"], "APPROVE", "ok", "PO-2026-1004", reviewer="Navya",
+                       controls=dict(full, second_approver="navya"))
+    g3, m3 = db.review(con, bc["id"], "APPROVE", "Called on master number; new account confirmed.", "PO-2026-1004",
+                       reviewer="Navya", controls=full)
+    after = db.get_run(con, bc["id"])
+    ok &= check(f"bank change: no controls -> refused ({m1}); same 2nd approver -> refused; full -> {m3} "
+                f"pay to …{(after['pay_to_account'] or '')[-4:]}",
+                not g1 and not g2 and g3 and after["pay_to_account"] == "77889900112233"
+                and after["review_controls"]["second_approver"] == "Priya (AP manager)")
+
+    # Payment file: every approval, net of TDS, with the account to pay and who approved
+    rows = {r["run_id"]: r for r in db.payment_rows(con)}
+    r06 = rows.get(bc["id"], {})
+    ok &= check(f"payment file: {len(rows)} rows; 06 net {r06.get('net_payable')} to …"
+                f"{str(r06.get('pay_to_account'))[-4:]} by {r06.get('approved_by')}",
+                r06.get("net_payable") == 58000 and r06.get("approved_by") == "Navya + Priya (AP manager)"
+                and all(r["gross_amount"] > 0 for r in rows.values()))
 
     os.remove(tmp)
     print("\nALL PASSED" if ok else "\nSOME FAILED")

@@ -1,0 +1,27 @@
+{
+  "vendor_name": "Sunrise Packaging Pvt Ltd",
+  "vendor_gstin": "29AAJCS4455K1ZR",
+  "vendor_bank_account": "10023004500678",
+  "vendor_ifsc": "KKBK0008123",
+  "invoice_number": "SPPL/CN/2026/014",
+  "invoice_date": "2026-11-26",
+  "due_date": "2026-12-26",
+  "po_number": "PO-2026-1005",
+  "line_items": [
+    {
+      "description": "Credit: damaged cartons returned (ref SPPL/2026/311)",
+      "quantity": 150,
+      "unit_price": 100,
+      "amount": 15000
+    }
+  ],
+  "subtotal": 15000,
+  "tax_amount": 2700.0,
+  "tax_description": "CGST @ 9% + SGST @ 9%",
+  "tax_type": "CGST+SGST",
+  "total_amount": 17700.0,
+  "is_scanned": false,
+  "is_invoice": true,
+  "currency": "INR",
+  "document_type": "credit_note"
+}

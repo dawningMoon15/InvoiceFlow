@@ -1,4 +1,4 @@
-"""The invoice process: 9 stages, run in order, each producing visible findings.
+"""The invoice process: 10 stages, run in order, each producing visible findings.
 
 Design principle: the readers (stage 2) only turn a document into fields with
 confidence scores; every decision after that is a plain, deterministic rule from
@@ -15,7 +15,7 @@ A stage that throws becomes a HOLD (STAGE_ERROR); the run is still saved.
 import difflib
 import hashlib
 import time
-from datetime import date, datetime
+from datetime import timedelta
 
 import config
 import db
@@ -30,6 +30,7 @@ STAGES = [
     ("duplicate", "Duplicate check"),
     ("po_match", "Match to purchase order"),
     ("amount", "Amount vs PO balance"),
+    ("payable", "Net payable & due date"),
     ("decision", "Decision"),
 ]
 LEVELS = ["pass", "warn", "hold", "reject"]
@@ -85,7 +86,7 @@ class Stage:
 def run(file_bytes, filename, extract_fn, con, today=None):
     """Generator. Yields {"event": "start", key} before each stage and
     {"event": "done", stage} after it; finally {"event": "result", record}."""
-    today = today or date.today()
+    today = today or V.today_local()
     file_bytes = file_bytes or b""
     ctx = {"filename": filename, "file_hash": hashlib.sha256(file_bytes).hexdigest()}
     done = []
@@ -228,12 +229,50 @@ def run(file_bytes, filename, extract_fn, con, today=None):
                                               f"{config.DATE_MAX_AGE_DAYS}); check it wasn't already paid.", ["invoice_date"])
             if due_d and due_d < inv_d:
                 s.add("warn", "DATE_ANOMALY", f"Due date {due_d.isoformat()} is before the invoice date.", ["due_date"])
+        # what kind of document / money is this? (only positive INR invoices can be paid)
+        cur = x.get("currency") or "INR"
+        if x.get("document_type") == "credit_note" or (total is not None and total < 0):
+            s.add("hold", "CREDIT_NOTE", f"This is a credit note for {inr(abs(total or 0))}, not a bill: nothing to pay. "
+                                         f"AP should offset it against this vendor's open invoices.", ["total_amount"])
+            ctx["no_amount_match"] = "credit notes are not matched against PO balances"
+        elif total is not None and total == 0:
+            s.add("hold", "AMOUNT_INVALID", "The total is zero, so there is nothing to pay. Check the document.",
+                  ["total_amount"])
+            ctx["no_amount_match"] = "zero-value document"
+        if cur != "INR":
+            s.add("hold", "CURRENCY_MISMATCH", f"Invoice is in {cur}. POs, tolerances and payments here are in INR, so "
+                                               f"it can't be checked against the PO automatically. Convert at the "
+                                               f"contracted rate and re-key.", ["total_amount"])
+            ctx["no_amount_match"] = f"amounts are in {cur}, POs are in INR"
         if not missing:
             s.add("pass", "FIELDS_OK", "All required fields present.")
-        s.data = {"invoice_number": x.get("invoice_number"), "total": total, "confidence": conf}
+        s.data = {"invoice_number": x.get("invoice_number"), "total": total, "currency": cur, "confidence": conf}
     yield from stage("validate", validate)
 
     # 4. VENDOR ------------------------------------------------------------
+    def name_check(s, match, vs):
+        """The GSTIN decided who this is; does the printed company name agree?"""
+        printed = x.get("vendor_name_printed") or x.get("vendor_name")
+        pconf = x.get("vendor_name_printed_conf", (x.get("field_confidence") or {}).get("vendor_name", 0))
+        if not printed or ctx.get("poorly_read"):
+            return
+        p = V.norm_name(printed)
+
+        def sim(name):
+            n = V.norm_name(name)
+            return 1.0 if p and (p == n or p in n or n in p) else difflib.SequenceMatcher(None, p, n).ratio()
+        own = sim(match["vendor_name"])
+        other = max(((sim(o["vendor_name"]), o) for o in vs if o["vendor_id"] != match["vendor_id"]),
+                    key=lambda t: t[0], default=(0, None))
+        if other[1] and other[0] >= config.NAME_MATCH_MIN and other[0] > own:
+            s.add("hold", "VENDOR_NAME_MISMATCH", f"Invoice is headed '{printed}', which is another vendor in our master "
+                                                  f"({other[1]['vendor_name']}), but its GSTIN belongs to "
+                                                  f"{match['vendor_name']}. Possible impersonation: check before paying.",
+                  ["vendor_name", "vendor_gstin"])
+        elif own < 0.6 and pconf >= config.CONFIDENCE_MIN:
+            s.add("warn", "VENDOR_NAME_MISMATCH", f"Invoice is headed '{printed}' but the GSTIN is registered to "
+                                                  f"{match['vendor_name']} (trade name vs legal name?).", ["vendor_name"])
+
     def vendor(s):
         if x is None:
             return
@@ -267,6 +306,8 @@ def run(file_bytes, filename, extract_fn, con, today=None):
         ctx["vendor"] = match
         s.data = {"vendor_id": match["vendor_id"], "matched_by": how, "master_record": match}
         s.add("pass", "VENDOR_MATCHED", f"Matched {match['vendor_name']} ({match['vendor_id']}) by {how}.")
+        if how in ("GSTIN", "PAN inside the GSTIN"):
+            name_check(s, match, vs)
         if match["status"] != "approved":
             s.add("reject", "VENDOR_BLOCKED", f"Vendor status is '{match['status']}' - payments not allowed.")
         acct = "".join(c for c in str(x.get("vendor_bank_account") or "") if c.isdigit())
@@ -390,6 +431,9 @@ def run(file_bytes, filename, extract_fn, con, today=None):
                 return
             ctx["po"] = po
             s.add("pass", "PO_MATCHED", f"Invoice cites {po['po_number']} - found, open, belongs to this vendor.")
+        elif ctx.get("no_amount_match"):
+            s.skipped = ctx["no_amount_match"]
+            return
         else:
             cands = []
             for p in db.pos(con):
@@ -418,6 +462,9 @@ def run(file_bytes, filename, extract_fn, con, today=None):
     # 8. AMOUNT ------------------------------------------------------------
     def amount(s):
         po = ctx.get("po")
+        if ctx.get("no_amount_match"):
+            s.skipped = ctx["no_amount_match"]
+            return
         if x is None or po is None or x.get("total_amount") is None:
             return
         total = x["total_amount"]
@@ -444,7 +491,41 @@ def run(file_bytes, filename, extract_fn, con, today=None):
                                              f"or a PO amendment.", ["total_amount"])
     yield from stage("amount", amount)
 
-    # 9. DECISION ----------------------------------------------------------
+    # 9. NET PAYABLE & DUE DATE ----------------------------------------------
+    def payable(s):
+        total = (x or {}).get("total_amount")
+        if x is None or v is None or total is None or ctx.get("no_amount_match") or total <= 0:
+            if ctx.get("no_amount_match"):
+                s.skipped = ctx["no_amount_match"]
+            return
+        rate = float(v.get("tds_rate") or 0)
+        if rate > 0:
+            items = [i.get("amount") for i in x.get("line_items") or [] if i.get("amount") is not None]
+            base = x.get("subtotal") if x.get("subtotal") is not None else (
+                sum(items) if items else total - (x.get("tax_amount") or 0))
+            tds = round(rate * base)
+            ctx["tds"] = (v.get("tds_section"), tds)
+            s.add("pass", "TDS_APPLIED", f"TDS u/s {v.get('tds_section')} @ {rate:.0%} on the taxable value "
+                                         f"{inr(base)} (excluding GST) = {inr(tds)}. Net payable to the vendor: "
+                                         f"{inr(total - tds)}.")
+        if str(v.get("msme", "")).upper() == "Y":
+            inv_d = V.to_date(x.get("invoice_date"))
+            if inv_d:
+                pay_by = inv_d + timedelta(days=config.MSME_PAY_DAYS)
+                ctx["pay_by"] = pay_by.isoformat()
+                left = (pay_by - today).days
+                msg = (f"MSME vendor: must be paid by {pay_by:%d %b %Y} ({config.MSME_PAY_DAYS}-day limit; late "
+                       f"payment loses the tax deduction under s.43B(h)). ")
+                if left < 0:
+                    s.add("warn", "MSME_DUE", msg + f"Overdue by {-left} days.")
+                elif left <= 7:
+                    s.add("warn", "MSME_DUE", msg + f"Only {left} days left.")
+                else:
+                    s.add("pass", "MSME_DUE", msg + f"{left} days left.")
+        s.data = {"tds": ctx.get("tds"), "pay_by": ctx.get("pay_by")}
+    yield from stage("payable", payable)
+
+    # 10. DECISION ---------------------------------------------------------
     all_findings = [f | {"stage": d["title"]} for d in done for f in d["findings"]]
     worst = max((f["level"] for f in all_findings), key=LEVELS.index, default="hold")
     decision = {"reject": "REJECT", "hold": "HOLD"}.get(worst, "APPROVE")
@@ -461,7 +542,7 @@ def run(file_bytes, filename, extract_fn, con, today=None):
     po = ctx.get("po")
     meta = ctx.get("meta") or {}
     rec = {
-        "started_at": datetime.now().isoformat(timespec="seconds"),
+        "started_at": V.now_local().isoformat(timespec="seconds"),
         # Processing time = time spent inside the stages (excludes UI pacing between them).
         "duration_ms": sum(d["ms"] for d in done),
         "filename": filename, "file_hash": ctx["file_hash"],
@@ -472,6 +553,10 @@ def run(file_bytes, filename, extract_fn, con, today=None):
         "invoice_date": (x or {}).get("invoice_date"),
         "po_number": po["po_number"] if po else None,
         "total": (x or {}).get("total_amount"),
+        "tds_section": (ctx.get("tds") or (None, None))[0], "tds_amount": (ctx.get("tds") or (None, 0))[1] or 0,
+        "net_payable": None if ctx.get("no_amount_match") or (x or {}).get("total_amount") is None
+        else (x or {})["total_amount"] - ((ctx.get("tds") or (None, 0))[1] or 0),
+        "pay_by": ctx.get("pay_by"),
         "decision": decision, "reasons": reasons + notes, "stages": done, "extraction": x,
         "reason_codes": list(dict.fromkeys(f["code"] for f in reasons)),
         "engine": meta.get("model"), "ai_called": bool(meta.get("ai_called")),

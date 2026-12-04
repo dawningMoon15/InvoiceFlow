@@ -2,9 +2,9 @@
 
 AI Solutions Analyst case study, **PS-1 (Invoice processing)**.
 
-Upload a vendor invoice (clean PDF, scanned PDF or phone photo). It runs through 9 visible stages
+Upload a vendor invoice (clean PDF, scanned PDF or phone photo). It runs through 10 visible stages
 (receive → read → completeness & arithmetic → vendor & bank → GST compliance → duplicates → PO match →
-amount vs remaining PO balance → decision) and returns **APPROVE / HOLD / REJECT**, where every reason
+amount vs remaining PO balance → net payable & due date → decision) and returns **APPROVE / HOLD / REJECT**, where every reason
 carries a stable code (e.g. `BANK_MISMATCH`, `NEAR_DUPLICATE`). Holds go to a review queue that shows
 the document side by side with what was read; a dashboard shows where the manual work comes from.
 
@@ -16,7 +16,7 @@ the document side by side with what was read; a dashboard shows where the manual
 |---|---|
 | `app.py` | Streamlit UI: Process (live run), Review queue, Dashboard, Reference data, How it works |
 | `charts.py` | Dashboard charts (Altair, bundled with Streamlit) and ₹ formatting |
-| `pipeline.py` | The 9-stage process and all decision logic; every finding has a reason code |
+| `pipeline.py` | The 10-stage process and all decision logic; every finding has a reason code |
 | `local_extractor.py` | Built-in reader: pdfplumber word boxes / Tesseract TSV → label→value matching → fields + evidence-based confidence |
 | `extractor.py` | Gemini reader (optional), Hybrid merge (local first, AI only when needed, cross-check), offline backup |
 | `validators.py` | GSTIN checksum/PAN/state, IFSC, amounts, dates, OCR-safe invoice key |
@@ -60,10 +60,13 @@ pip install -r requirements-dev.txt && python tools/make_invoices.py   # regener
 | 5 | 04_duplicate_acme_resend | REJECT | `DUP_INVOICE_KEY`: same invoice as 01, new layout |
 | 6 | 06_bank_change_zenith | HOLD | `BANK_MISMATCH`: "our bank account has changed" |
 | 7 | Review queue → 05 | APPROVE | Confirm PO-2026-1003, note required |
-| 8 | Dashboard | | Exceptions Pareto, PO burn, history → trace |
+| 8 | Review queue → 06 | APPROVE | Only with callback on a known number + a second, different approver |
+| 9 | Dashboard | | Exceptions Pareto, PO burn, history → trace, **payment file** (net of TDS) |
 
 Extra edge cases: 07 (missing invoice no. → HOLD), 08 (lines don't add up → HOLD), 09 (no decimals,
-"Grand Total" → APPROVE), 10 after 09 (near-duplicate → HOLD), 11 (phone photo → APPROVE), and
+"Grand Total" → APPROVE), 10 after 09 (near-duplicate → HOLD), 11 (phone photo → APPROVE),
+12 (credit note → HOLD `CREDIT_NOTE`, never paid), 13 (USD invoice → HOLD `CURRENCY_MISMATCH`),
+14 (BrightPath's name on Acme's GSTIN and bank → HOLD `VENDOR_NAME_MISMATCH`), and
 `robustness/` (not an invoice → REJECT; blank, password-protected, corrupt → HOLD; 2-page → APPROVE).
 
 ## Deploy (Streamlit Community Cloud, free)
@@ -77,6 +80,10 @@ Extra edge cases: 07 (missing invoice no. → HOLD), 08 (lines don't add up → 
    ```
 4. Deploy. First build takes a few minutes (`packages.txt` installs Tesseract + Poppler).
 5. Smoke test: Dashboard → **Process the sample inbox** → 11 invoices, 4 approved · 6 on hold · 1 rejected.
+
+Client data: scans go to Google Gemini when the AI fallback is on; on the free tier Google may use them to
+improve its products. For real invoices use a paid key, *Built-in reader only*, or set the secret
+`INVOICEFLOW_NO_AI = "1"`. Uploads on the shared demo app are visible to anyone with the link.
 
 Notes: the app sleeps after a period without visitors and takes ~30 s to wake, so open it before a demo.
 SQLite lives on the app's disk and resets on restart/redeploy; that's fine for a demo (Reset demo data

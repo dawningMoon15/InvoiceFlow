@@ -360,6 +360,90 @@ class MisreadIsNotReject(DBTest):
         self.assertIn("EXTRACTION_FAILED", rec["reason_codes"])
 
 
+class GrillFixes(DBTest):
+    """Holes found by the red-team review: credit notes, currency, impersonation, TDS, MSME, IST, payment file."""
+    def test_credit_note_holds_and_never_bills(self):
+        x = fixture("09_grand_total_no_decimals")
+        x.update(document_type="credit_note", invoice_number="CN-1")
+        rec = self.run_pipe(engine(x))
+        self.assertEqual(rec["decision"], "HOLD")
+        self.assertIn("CREDIT_NOTE", rec["reason_codes"])
+        self.assertEqual(db.get_po(self.con, "PO-2026-1005")["billed_to_date"], 0)
+        ok, msg = db.review(self.con, rec["id"], "APPROVE", "x", "PO-2026-1005", "A")
+        self.assertFalse(ok)
+
+    def test_negative_or_zero_totals(self):
+        x = fixture("09_grand_total_no_decimals")
+        x.update(total_amount=-17700.0, subtotal=-15000.0, tax_amount=-2700.0, line_items=[])
+        self.assertIn("CREDIT_NOTE", self.run_pipe(engine(x), "a.pdf")["reason_codes"])
+        x.update(total_amount=0.0, subtotal=0.0, tax_amount=0.0, invoice_number="Z-0")
+        self.assertIn("AMOUNT_INVALID", self.run_pipe(engine(x), "b.pdf")["reason_codes"])
+
+    def test_ledger_refuses_non_positive_billing(self):
+        with self.assertRaises(ValueError):
+            db.add_billing(self.con, "PO-2026-1005", -100)
+
+    def test_currency_detection(self):
+        self.assertEqual(V.detect_currency("Rs. 2,36,000.00"), "INR")
+        self.assertEqual(V.detect_currency("₹ 1,18,590"), "INR")
+        self.assertEqual(V.detect_currency("Amount (USD) ... Bengaluru Rs. reference", "TOTAL (USD) 1,416.00"), "USD")
+        self.assertEqual(V.detect_currency("Grand Total $1,420"), "USD")
+        self.assertEqual(V.detect_currency("Total 1,000"), "INR")          # no marker: INR
+
+    def test_foreign_currency_holds(self):
+        x = fixture("01_happy_acme")
+        x["currency"] = "USD"
+        rec = self.run_pipe(engine(x))
+        self.assertEqual(rec["decision"], "HOLD")
+        self.assertIn("CURRENCY_MISMATCH", rec["reason_codes"])
+
+    def test_name_of_another_vendor_holds(self):
+        x = fixture("01_happy_acme")
+        x["vendor_name_printed"], x["vendor_name_printed_conf"] = "BrightPath Logistics", 0.95
+        self.assertIn("VENDOR_NAME_MISMATCH", self.run_pipe(engine(x))["reason_codes"])
+
+    def test_trade_name_only_warns(self):
+        x = fixture("01_happy_acme")
+        x["vendor_name_printed"], x["vendor_name_printed_conf"] = "Zephyr Stationers", 0.95
+        rec = self.run_pipe(engine(x))
+        self.assertEqual(rec["decision"], "APPROVE")
+        self.assertIn("VENDOR_NAME_MISMATCH", [r["code"] for r in rec["reasons"] if r["level"] == "warn"])
+
+    def test_same_name_no_finding(self):
+        rec = self.run_pipe(engine(fixture("01_happy_acme")))
+        self.assertNotIn("VENDOR_NAME_MISMATCH", [r["code"] for r in rec["reasons"]])
+
+    def test_tds_on_taxable_value(self):
+        rec = self.run_pipe(engine(fixture("06_bank_change_zenith")))        # 194J @2% on 50,000
+        self.assertEqual((rec["tds_section"], rec["tds_amount"], rec["net_payable"]), ("194J", 1000, 58000))
+        rec = self.run_pipe(engine(fixture("01_happy_acme")), "g.pdf")        # goods: no TDS
+        self.assertEqual((rec["tds_amount"], rec["net_payable"]), (0, 118590))
+
+    def test_msme_due_date(self):
+        rec = self.run_pipe(engine(fixture("09_grand_total_no_decimals")))   # Sunrise is MSME; 05-Nov + 45 d
+        self.assertEqual(rec["pay_by"], "2026-12-20")
+        msme = [r for r in rec["reasons"] if r["code"] == "MSME_DUE"]
+        self.assertEqual(msme, [])                                            # 17 days left: pass, not a warning
+        x = fixture("09_grand_total_no_decimals")
+        x.update(invoice_date="2026-10-15", invoice_number="SPPL/OLD/1")
+        rec = self.run_pipe(engine(x), "late.pdf")
+        self.assertIn("MSME_DUE", [r["code"] for r in rec["reasons"] if r["level"] == "warn"])
+
+    def test_ist_clock(self):
+        from datetime import datetime, timezone
+        drift = (V.now_local() - datetime.now(timezone.utc).replace(tzinfo=None)).total_seconds()
+        self.assertAlmostEqual(drift, 5.5 * 3600, delta=5)
+
+    def test_payment_file(self):
+        self.run_pipe(engine(fixture("02_split_part1_brightpath")))
+        rows = db.payment_rows(self.con)
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual((r["gross_amount"], r["tds_amount"], r["net_payable"]), (354000, 6000, 348000))
+        self.assertEqual(r["pay_to_account"], "91802003347765")
+        self.assertEqual(r["approved_by"], "rules (straight-through)")
+
+
 # --------------------------------------------------------------------------- robustness
 class Robustness(DBTest):
     def run_file(self, path, name=None):

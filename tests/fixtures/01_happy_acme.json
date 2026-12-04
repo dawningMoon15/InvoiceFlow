@@ -7,7 +7,6 @@
   "invoice_date": "2026-11-03",
   "due_date": "2026-12-03",
   "po_number": "PO-2026-1001",
-  "currency": "INR",
   "line_items": [
     {
       "description": "HP 88A toner cartridge",
@@ -35,6 +34,8 @@
   "total_amount": 118590.0,
   "is_scanned": false,
   "is_invoice": true,
+  "currency": "INR",
+  "document_type": "invoice",
   "field_confidence": {
     "vendor_name": 0.99,
     "vendor_gstin": 0.99,

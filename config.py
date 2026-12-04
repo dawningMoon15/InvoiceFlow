@@ -48,6 +48,9 @@ MAX_FILE_MB = 10
 MAX_PAGES = 3                              # read up to this many pages per invoice
 ALLOWED_EXTENSIONS = ["pdf", "png", "jpg", "jpeg"]
 
+TIMEZONE = "Asia/Kolkata"                    # all timestamps shown and stored in IST
+MANUAL_MINUTES_PER_INVOICE = 12              # ROI assumption: a clerk's time per invoice by hand
+MSME_PAY_DAYS = 45                           # MSMED Act s.15 / Income-tax s.43B(h)
 DEFAULT_MODEL = "gemini-3.5-flash"           # if Google stops serving it, the app falls back automatically
 AI_TIMEOUT_S = 30                            # Hybrid: after this the built-in reading is used
 
@@ -57,6 +60,7 @@ AI_TIMEOUT_S = 30                            # Hybrid: after this the built-in r
 # Earlier entries in a list are more specific and win ties.
 FIELD_LABELS = {
     "invoice_number": ["tax invoice no", "invoice number", "invoice no", "invoice #", "invoice num",
+                       "credit note number", "credit note no", "credit note #", "debit note no", "cn no",
                        "inv no", "inv #", "bill number", "bill no", "invoice ref", "ref no", "reference no",
                        "ref"],
     "invoice_date": ["invoice date", "date of invoice", "inv date", "bill date", "dated", "date of issue",
@@ -101,11 +105,15 @@ REASON_CODES = {
     "MATH_MISMATCH": "Arithmetic does not add up",
     "GST_RATE_UNUSUAL": "Unusual GST rate",
     "TAX_NOT_SEPARATE": "Tax not shown separately",
+    "CREDIT_NOTE": "Credit note (not a payment)",
+    "AMOUNT_INVALID": "Zero or invalid amount",
+    "CURRENCY_MISMATCH": "Not in INR",
     "DATE_ANOMALY": "Date looks wrong",
     # vendor
     "VENDOR_MATCHED": "Vendor matched",
     "VENDOR_UNKNOWN": "Vendor not in master",
     "VENDOR_BLOCKED": "Vendor blocked",
+    "VENDOR_NAME_MISMATCH": "Name doesn't match GSTIN",
     "BANK_OK": "Bank details match",
     "BANK_MISMATCH": "Bank details changed",
     "IFSC_INVALID": "IFSC malformed",
@@ -135,6 +143,8 @@ REASON_CODES = {
     "WITHIN_BALANCE": "Within PO balance",
     "WITHIN_TOLERANCE": "Over balance, within tolerance",
     "OVER_PO_BALANCE": "Over PO balance",
+    "TDS_APPLIED": "TDS deducted",
+    "MSME_DUE": "MSME payment deadline",
     # system
     "STAGE_ERROR": "Internal error (routed to human)",
     "DECISION": "Decision",

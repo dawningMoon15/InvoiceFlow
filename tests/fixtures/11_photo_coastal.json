@@ -7,7 +7,6 @@
   "invoice_date": "2026-11-24",
   "due_date": null,
   "po_number": "PO-2026-1007",
-  "currency": "INR",
   "line_items": [
     {
       "description": "Shelf-edge labels 38x21mm (roll of 1000)",
@@ -23,6 +22,8 @@
   "total_amount": 23600.0,
   "is_scanned": true,
   "is_invoice": true,
+  "currency": "INR",
+  "document_type": "invoice",
   "field_confidence": {
     "vendor_name": 0.9,
     "vendor_gstin": 0.9,

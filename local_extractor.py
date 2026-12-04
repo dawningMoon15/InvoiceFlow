@@ -283,7 +283,7 @@ def _windows(ws, kmax=3):
             if i + k > len(ws):
                 break
             part = ws[i:i + k]
-            yield "".join(w["text"] for w in part).strip(",;:.").lstrip("#:"), part, k
+            yield "".join(w["text"] for w in part).strip(",;:.()[]").lstrip("#:"), part, k
 
 
 def _is_id(s, min_digits=1):
@@ -394,14 +394,14 @@ def _pick_labelled(field, lines, scanned, prefer_last=False):
                     order = line["idx"] if prefer_last else -line["idx"]
                     score = (evidence == "right", -hit["fields"][field], order)
                     cands.append((score, val, evidence, used + line["words"][hit["start"]:hit["end"]],
-                                  assembled, note, hit["label"]))
+                                  assembled, note, hit["label"], line["text"]))
                     break
     if not cands:
         return None
     cands.sort(key=lambda c: c[0], reverse=True)
-    _, val, evidence, used, assembled, note, label = cands[0]
+    _, val, evidence, used, assembled, note, label, line_text = cands[0]
     return {"value": val, "evidence": evidence, "words": used, "assembled": assembled, "note": note,
-            "label": label}
+            "label": label, "line": line_text}
 
 
 def _pattern_gstins(lines):
@@ -523,15 +523,27 @@ def _vendor_master():
 
 
 def _resolve_vendor(gstin, gstin_ok, lines, sizes, scanned):
-    """GSTIN -> vendor master name. Else fuzzy match the header block. Else largest text."""
+    """GSTIN -> vendor master name. Else fuzzy match the header block. Else largest text.
+    -> (name, how, why, words, printed_name, printed_words): the printed name is kept separately so
+    the rules can spot an invoice headed with one company's name but another's GSTIN."""
     vendors = _vendor_master()
+    pname, pwords, phow, pwhy, pmaster = _header_name(lines, sizes, vendors)
     if gstin and gstin_ok:
         v = next((v for v in vendors if V.norm_id(v["gstin"]) == gstin), None)
+        how = f"resolved from GSTIN {gstin} via vendor master"
+        if not v:
+            v = next((v for v in vendors if V.gstin_pan(v["gstin"]) == V.gstin_pan(gstin)), None)
+            how = f"resolved from the PAN inside GSTIN {gstin}"
         if v:
-            return v["vendor_name"], "master", f"resolved from GSTIN {gstin} via vendor master", []
-        v = next((v for v in vendors if V.gstin_pan(v["gstin"]) == V.gstin_pan(gstin)), None)
-        if v:
-            return v["vendor_name"], "master", f"resolved from the PAN inside GSTIN {gstin}", []
+            return v["vendor_name"], "master", how, [], pname, pwords
+    if phow == "fuzzy":
+        return pmaster, "fuzzy", pwhy, pwords, pname, pwords
+    return pname, ("header" if pname else None), (pwhy if pname else None), pwords, pname, pwords
+
+
+def _header_name(lines, sizes, vendors):
+    """The vendor name as printed in the header: best fuzzy match to a master vendor, else the
+    largest non-title text. -> (text, words, 'fuzzy'|'header'|None, why, matched master name)."""
     page_h = sizes[0][1] if sizes else 1000
     header = [l for l in lines if l["page"] == 0 and l["top"] < 0.33 * page_h][:12]
     best = (0, None, None)
@@ -549,16 +561,17 @@ def _resolve_vendor(gstin, gstin_ok, lines, sizes, scanned):
                     if r > best[0]:
                         best = (r, v, ws[i:i + k])
     if best[0] >= config.NAME_MATCH_MIN:
-        return best[1]["vendor_name"], "fuzzy", f"header text matches vendor master ({best[0]:.0%})", best[2]
+        printed = " ".join(w["text"] for w in best[2])
+        return printed, best[2], "fuzzy", f"header text matches vendor master ({best[0]:.0%})", best[1]["vendor_name"]
     # Unknown vendor: biggest text in the header that isn't a document title.
-    title = re.compile(r"invoice|bill|gstin|receipt|reminder|copy|tax|original", re.I)
+    title = re.compile(r"invoice|bill|gstin|receipt|reminder|copy|tax|original|credit|note", re.I)
     cands = [l for l in header if not title.search(l["text"]) and re.search(r"[A-Za-z]{3}", l["text"])
              and config.BUYER_NAME.lower() not in l["text"].lower()]
     if not cands:
-        return None, None, None, []
+        return None, [], None, None, None
     top = max(cands, key=lambda l: (statistics.median(w["size"] for w in l["words"]), -l["top"]))
     name = re.split(r"\s{2,}|\s\|\s", top["text"])[0].strip(" ,|")
-    return name, "header", "largest text in the header (vendor not in master)", top["words"]
+    return name, top["words"], "header", "largest text in the header (vendor not in master)", None
 
 
 # --------------------------------------------------------------------------- parse
@@ -568,12 +581,15 @@ def parse(doc):
         raise ExtractionError("No readable text found (blank page or unreadable scan).")
     scanned = doc["scanned"]
     text = "\n".join(l["text"] for l in lines)
-    x = {"currency": "INR", "is_scanned": scanned}
+    x = {"is_scanned": scanned}
     conf, ev = {}, {}
 
+    total_line = None
     for f in ["invoice_number", "invoice_date", "due_date", "po_number", "vendor_bank_account", "vendor_ifsc",
               "subtotal", "total_amount"]:
         c = _pick_labelled(f, lines, scanned, prefer_last=f in MONEY_FIELDS)
+        if c and f == "total_amount":
+            total_line = c["line"]
         if c:
             x[f] = c["value"]
             conf[f] = _confidence(c["evidence"], c["words"], scanned, c["assembled"],
@@ -657,9 +673,11 @@ def parse(doc):
             if f in conf:
                 conf[f] = round(min(0.99, conf[f] + 0.04), 2)
 
-    name, how, why, nws = _resolve_vendor(x["vendor_gstin"], bool(x["vendor_gstin"]) and V.gstin_valid(x["vendor_gstin"]),
-                                          lines, doc["sizes"], scanned)
+    name, how, why, nws, printed, pws = _resolve_vendor(
+        x["vendor_gstin"], bool(x["vendor_gstin"]) and V.gstin_valid(x["vendor_gstin"]), lines, doc["sizes"], scanned)
     x["vendor_name"] = name
+    x["vendor_name_printed"] = printed
+    x["vendor_name_printed_conf"] = round(0.95 * (_ocr_factor(pws) if scanned else 1), 2) if printed else 0.0
     if name:
         if how == "master":
             conf["vendor_name"] = round(min(0.98, conf.get("vendor_gstin", 0.9)), 2)
@@ -673,9 +691,12 @@ def parse(doc):
     x["field_confidence"] = {f: (conf.get(f, 0.0) if x.get(f) not in (None, "") else 0.0) for f in FIELDS}
     x["field_evidence"] = {f: ev[f] for f in FIELDS if f in ev and x.get(f) not in (None, "")}
     x["field_source"] = {f: "local" for f in FIELDS if x.get(f) not in (None, "")}
+    x["currency"] = V.detect_currency(text, total_line)
+    credit = bool(re.search(r"credit\s*(note|memo)", text, re.I)) or (x.get("total_amount") or 0) < 0
+    x["document_type"] = "credit_note" if credit else "invoice"
     confs = [w["conf"] for w in doc["words"] if w.get("conf") is not None]
     x["read_quality"] = round(sum(confs) / len(confs) / 100, 2) if scanned and confs else 1.0
-    x["is_invoice"] = bool(re.search(r"\b(invoice|bill)\b", text, re.I)) or \
+    x["is_invoice"] = credit or bool(re.search(r"\b(invoice|bill)\b", text, re.I)) or \
         (x.get("invoice_number") is not None and x.get("total_amount") is not None)
 
     notes = ["Scanned/photo document read with OCR." if scanned else "Digital PDF; text layer read directly."]
