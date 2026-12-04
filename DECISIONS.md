@@ -128,6 +128,12 @@ Each entry: **Decision** · **Why** · **Rejected** · **Trade-off**.
 - **Rejected:** Pre-seeding the database (it would look fake and reset on Cloud restarts anyway).
 - **Trade-off:** Running it twice correctly produces duplicate rejects; the help text says so.
 
+### 23. Verify the AI model with a real one-token call, and fall back automatically
+- **Decision:** On start-up (cached 1 h) the app probes the configured Gemini model with a tiny request; if Google won't serve it, it tries `gemini-flash-latest`, then the newest Flash model the key lists, and says which one it uses. If none answer, AI fallback switches off with a clear message.
+- **Why:** Found on the live deployment: `gemini-2.5-flash` appeared in ListModels but returned HTTP 404 on every call, so the "model available" check lied and the AI never helped (the hybrid fell back to the built-in reader, as designed).
+- **Rejected:** Trusting ListModels; hard-coding a newer model name that will also be retired one day.
+- **Trade-off:** Up to six tiny API calls per hour on the free tier; the model used may differ from `GEMINI_MODEL` (shown in the sidebar).
+
 ### 20. Free stack only
 - **Decision:** pdfplumber + Tesseract + Poppler (packages.txt), optional free Gemini key, SQLite, Streamlit Community Cloud.
 - **Why:** Brief constraint; also zero marginal cost per invoice when the AI isn't needed.

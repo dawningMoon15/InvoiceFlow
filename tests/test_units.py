@@ -174,6 +174,40 @@ class Hybrid(DBTest):
         self.assertEqual(x["total_amount"], 118590.0)
 
 
+# --------------------------------------------------------------------------- AI model resolution
+class ModelResolution(unittest.TestCase):
+    """Google keeps retired models in ListModels but 404s them for new keys: probe, then fall back."""
+    def setUp(self):
+        self._list, self._probe = extractor.list_models, extractor.probe_model
+
+    def tearDown(self):
+        extractor.list_models, extractor.probe_model = self._list, self._probe
+
+    def fake(self, listed, serving):
+        extractor.list_models = lambda key: listed
+        extractor.probe_model = lambda key, m: (True, "") if m in serving else (False, "HTTP 404: not available")
+
+    def test_preferred_model_works(self):
+        self.fake(["gemini-2.5-flash", "gemini-flash-latest"], {"gemini-2.5-flash", "gemini-flash-latest"})
+        self.assertEqual(extractor.resolve_model("k", "gemini-2.5-flash")[:2], ("gemini-2.5-flash", True))
+
+    def test_retired_model_falls_back(self):
+        self.fake(["gemini-2.5-flash", "gemini-flash-latest", "gemini-3.0-flash"], {"gemini-flash-latest"})
+        model, ok, msg = extractor.resolve_model("k", "gemini-2.5-flash")
+        self.assertEqual((model, ok), ("gemini-flash-latest", True))
+        self.assertIn("isn't served", msg)
+
+    def test_newest_flash_when_no_alias(self):
+        self.fake(["gemini-2.5-flash", "gemini-3.0-flash", "gemini-3.0-flash-lite", "gemini-3.0-flash-tts"],
+                  {"gemini-3.0-flash", "gemini-3.0-flash-lite"})
+        self.assertEqual(extractor.resolve_model("k", "gemini-2.5-flash")[0], "gemini-3.0-flash")
+
+    def test_nothing_answers_turns_ai_off(self):
+        self.fake(["gemini-2.5-flash"], set())
+        model, ok, _ = extractor.resolve_model("k", "gemini-2.5-flash")
+        self.assertEqual((model, ok), (None, False))
+
+
 # --------------------------------------------------------------------------- controls
 class Controls(DBTest):
     def test_tax_type_mismatch_holds(self):

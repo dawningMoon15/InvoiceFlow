@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-03 21:40:18",
+  "generated_at": "2026-12-04 07:32:22",
   "fields": [
     "vendor_name",
     "vendor_gstin",
@@ -51,7 +51,7 @@
         "02_split_part1_brightpath": {
           "correct": 13,
           "of": 13,
-          "ms": 7,
+          "ms": 8,
           "layout": "classic",
           "ai_called": false,
           "error": null
@@ -75,7 +75,7 @@
         "05_scanned_zenith_no_po": {
           "correct": 13,
           "of": 13,
-          "ms": 2910,
+          "ms": 2885,
           "layout": "minimal (scan)",
           "ai_called": false,
           "error": null
@@ -123,7 +123,7 @@
         "11_photo_coastal": {
           "correct": 13,
           "of": 13,
-          "ms": 629,
+          "ms": 557,
           "layout": "columns (photo)",
           "ai_called": false,
           "error": null

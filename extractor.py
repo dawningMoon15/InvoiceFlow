@@ -99,21 +99,77 @@ def list_models(api_key):
     return out
 
 
-def check_model(api_key, model):
-    """-> (ok: True/False/None, message). None = couldn't check (network)."""
+def _http_detail(e):
+    """Google's own error message from an HTTPError body, if there is one."""
+    try:
+        body = e.read().decode(errors="ignore")
+    except Exception:
+        return ""
+    try:
+        return json.loads(body)["error"]["message"][:240]
+    except Exception:
+        return body[:240]
+
+
+def probe_model(api_key, model):
+    """One-token generateContent call: does this model actually serve requests for this key?
+    -> (True | False | None, detail). None = transient (rate limit / network): model exists."""
+    body = {"contents": [{"parts": [{"text": "ping"}]}], "generationConfig": {"maxOutputTokens": 1}}
+    try:
+        _post(f"{API}/models/{model}:generateContent", api_key, body, timeout=20)
+        return True, ""
+    except urllib.error.HTTPError as e:
+        detail = _http_detail(e)
+        if e.code == 429 or e.code >= 500:
+            return None, f"HTTP {e.code}: {detail}"
+        return False, f"HTTP {e.code}: {detail}"
+    except Exception as e:
+        return None, type(e).__name__
+
+
+def _flash_candidates(models):
+    """Text-capable Flash models, newest version first ('lite' variants last)."""
+    import re
+    skip = ("tts", "image", "audio", "live", "embedding", "native")
+
+    def version(m):
+        nums = re.findall(r"\d+(?:\.\d+)?", m)
+        return float(nums[0]) if nums else 0.0
+    flash = [m for m in models if m.startswith("gemini") and "flash" in m and not any(s in m for s in skip)]
+    return sorted(flash, key=lambda m: ("lite" in m, "preview" in m or "exp" in m, -version(m)))
+
+
+def resolve_model(api_key, preferred):
+    """Pick a model that really answers for this key.
+    ListModels alone isn't enough: Google keeps retired models listed but returns 404 to new keys.
+    -> (model or None, status True/False/None, message for the sidebar)."""
     try:
         models = list_models(api_key)
     except urllib.error.HTTPError as e:
         if e.code in (400, 401, 403):
-            return False, f"The Gemini API key was rejected (HTTP {e.code}). Check GEMINI_API_KEY."
-        return None, f"Couldn't verify the model (HTTP {e.code})."
+            return None, False, f"The Gemini API key was rejected (HTTP {e.code}). Check GEMINI_API_KEY."
+        return preferred, None, f"Couldn't verify the Gemini model (HTTP {e.code}); will try {preferred}."
     except Exception as e:
-        return None, f"Couldn't reach Gemini to verify the model ({type(e).__name__})."
-    if model in models:
-        return True, f"Model {model} available."
-    close = [m for m in models if "flash" in m][:4]
-    return False, (f"Model '{model}' does not exist for this key. Set GEMINI_MODEL to one of: "
-                   + ", ".join(close or models[:4]))
+        return preferred, None, f"Couldn't reach Gemini to verify the model ({type(e).__name__}); will try {preferred}."
+    cands = [preferred] + [m for m in ["gemini-flash-latest"] + _flash_candidates(models)
+                           if m in models and m != preferred]
+    first_err = None
+    for m in cands[:6]:
+        ok, detail = probe_model(api_key, m)
+        if ok is None and m == preferred:
+            return m, None, f"Model {m} is listed but busy right now ({detail}); AI calls may retry."
+        if ok:
+            if m == preferred:
+                return m, True, f"Model {m} ready."
+            return m, True, f"'{preferred}' isn't served to this key ({first_err}). Using {m} instead."
+        first_err = first_err or detail
+    return None, False, f"No Gemini model answered for this key ({first_err}). AI fallback is off."
+
+
+def check_model(api_key, model):
+    """Back-compatible wrapper: -> (ok, message)."""
+    _, ok, msg = resolve_model(api_key, model)
+    return ok, msg
 
 
 # --------------------------------------------------------------------------- Gemini
@@ -173,10 +229,10 @@ def gemini_extract(file_bytes, filename, api_key, model):
                           "latency_ms": int((time.time() - t0) * 1000),
                           "attempts": attempt + 1, "tokens": usage.get("totalTokenCount")}
         except urllib.error.HTTPError as e:
-            detail = e.read().decode(errors="ignore")[:300]
+            detail = _http_detail(e)
             last_err = f"HTTP {e.code}: {detail}"
             if e.code == 404:
-                last_err = f"Model '{model}' not found (HTTP 404). Check GEMINI_MODEL."
+                last_err = f"Model '{model}' is not available to this key (HTTP 404: {detail})"
                 break
             if e.code == 400 and "response_schema" in gen:
                 gen.pop("response_schema")       # older/other models: fall back to prompt-only JSON

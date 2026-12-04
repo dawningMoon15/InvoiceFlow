@@ -73,11 +73,15 @@ def main():
     model = secret("GEMINI_MODEL", config.DEFAULT_MODEL)
     engines = {"built-in": local_extractor.extract}
     if key:
+        resolved, ok, msg = extractor.resolve_model(key, model)
+        print("Gemini:", msg)
+        model = resolved or model
+    if key and ok is not False:
         ai = lambda b, n: extractor.gemini_extract(b, n, key, model)  # noqa: E731
         engines["hybrid"] = lambda b, n: extractor.hybrid_extract(b, n, ai_fn=ai)
         engines["gemini"] = ai
     else:
-        print("GEMINI_API_KEY not set: evaluating the built-in reader only.\n")
+        print("No working Gemini key/model: evaluating the built-in reader only.\n")
 
     stems = [(GT, f[:-5]) for f in sorted(os.listdir(GT)) if f.endswith(".json")]
     if os.path.isdir(HOLDOUT):

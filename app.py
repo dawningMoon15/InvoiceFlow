@@ -88,9 +88,10 @@ def goto(page, **state):
     ss.update(state)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner="Checking the AI model…")
 def model_status(key, model):
-    return extractor.check_model(key, model)
+    """(model that really answers, ok, message) - cached for an hour."""
+    return extractor.resolve_model(key, model)
 
 
 def inr0(x):
@@ -121,6 +122,11 @@ if ss.get("flash"):
     st.toast(ss.pop("flash"), icon="✅")
 api_key = secret("GEMINI_API_KEY")
 model = secret("GEMINI_MODEL", config.DEFAULT_MODEL)
+ai_ok, ai_msg = None, ""
+if api_key:
+    resolved, ai_ok, ai_msg = model_status(api_key, model)
+    model = resolved or model
+ai_available = bool(api_key) and ai_ok is not False
 ENGINES = ["Hybrid", "Built-in only", "Gemini only", "Offline backup"]
 ENGINE_LABEL = {"Hybrid": "Hybrid: built-in + AI fallback", "Built-in only": "Built-in reader only",
                 "Gemini only": "Gemini AI only", "Offline backup": "Offline backup (samples)"}
@@ -145,8 +151,9 @@ with st.sidebar:
             st.warning("No GEMINI_API_KEY set." + (" Hybrid runs the built-in reader only."
                                                    if ss["engine"] == "Hybrid" else " Gemini-only runs will HOLD."))
     elif ss["engine"] in ("Hybrid", "Gemini only"):
-        ok, msg = model_status(api_key, model)
-        (st.success if ok else st.error if ok is False else st.warning)(msg)
+        (st.success if ai_ok else st.error if ai_ok is False else st.warning)(ai_msg)
+        if not ai_available:
+            st.caption("AI fallback: **off** (no working model)")
     animate = st.toggle("Pace stages for viewing", value=True,
                         help="Adds a short pause between stages so each one is visible on screen.")
     st.divider()
@@ -161,7 +168,7 @@ with st.sidebar:
 
 def extract_fn(b, name):
     eng = ss["engine"]
-    ai = (lambda bb, nn: extractor.gemini_extract(bb, nn, api_key, model)) if api_key else None
+    ai = (lambda bb, nn: extractor.gemini_extract(bb, nn, api_key, model)) if ai_available else None
     if eng == "Offline backup":
         return extractor.cached_extract(b, name)
     if eng == "Built-in only":
