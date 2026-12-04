@@ -23,7 +23,6 @@ import extractor
 import local_extractor
 import pipeline
 import validators as V
-from pipeline import inr
 
 st.set_page_config(page_title="InvoiceFlow · AP Automation", page_icon="🧾", layout="wide")
 
@@ -72,6 +71,31 @@ def get_con():
 
 
 con = get_con()
+
+
+@st.cache_resource
+def _code_stamp():
+    return {"stamp": None}
+
+
+def _reload_if_code_changed():
+    """Streamlit Cloud re-runs app.py after a git push but keeps the previously imported modules in
+    memory, so the rules could silently stay old. If any of our modules changed on disk since they
+    were loaded, reload them (dependency order), re-run the DB migration and drop cached results."""
+    import importlib
+    mods = [config, V, db, local_extractor, extractor, pipeline, charts]
+    stamp = tuple(os.path.getmtime(m.__file__) for m in mods)
+    holder = _code_stamp()
+    if holder["stamp"] is not None and holder["stamp"] != stamp:
+        for m in mods:
+            importlib.reload(m)
+        db._init(con)
+        st.cache_data.clear()
+    holder["stamp"] = stamp
+
+
+_reload_if_code_changed()
+inr = pipeline.inr                        # re-bind in case pipeline was just reloaded
 ss = st.session_state
 ss.setdefault("page", "Process")         # the current page; the sidebar radio only mirrors it
 if "reviewer" in ss:                     # keep the reviewer's name when they leave the queue page

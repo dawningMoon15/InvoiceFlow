@@ -192,6 +192,12 @@ Each entry: **Decision** · **Why** · **Rejected** · **Trade-off**.
 - **Why (found in browser testing):** approving an invoice changed the "· N waiting" label, Streamlit treated the radio as new, and the reviewer was thrown back to the Process page.
 - **Trade-off:** slightly more navigation code.
 
+### 34. The app reloads its own modules when the code changes
+- **Decision:** on every run, `app.py` compares the modification times of its modules with those it loaded; if any changed, it reloads them in dependency order, re-runs the DB migration and clears cached results.
+- **Why (found on the live deployment):** after a push, Streamlit Cloud re-ran the new `app.py` against the *old* `pipeline`/`db`/`extractor` still in memory: the new screens ran on the old rules, and a credit note was approved for payment.
+- **Rejected:** relying on a manual "Reboot app" after every push (easy to forget before a demo).
+- **Trade-off:** a few `stat` calls per run; module-level state is rebuilt on change.
+
 ### 20. Free stack only
 - **Decision:** pdfplumber + Tesseract + Poppler (packages.txt), optional free Gemini key, SQLite, Streamlit Community Cloud.
 - **Why:** Brief constraint; also zero marginal cost per invoice when the AI isn't needed.
