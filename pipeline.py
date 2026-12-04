@@ -155,11 +155,21 @@ def run(file_bytes, filename, extract_fn, con, today=None):
             else:
                 s.add("warn", "ENGINE_CONFLICT", f"Readers disagree on {label} ('{c['local']}' vs '{c['ai']}'); "
                                                  f"kept the {c.get('kept', 'higher-confidence')} value.", [c["field"]])
+        rq = data.get("read_quality")
+        poorly_read = rq is not None and rq < config.READ_QUALITY_MIN
+        ctx["poorly_read"] = poorly_read
         if data.get("is_invoice") is False and data.get("total_amount") is None \
                 and data.get("invoice_number") in (None, ""):
-            s.add("reject", "NOT_AN_INVOICE", "This document doesn't look like an invoice (no invoice wording, no "
-                                              "invoice number, no total). Nothing to pay; return it to the sender.")
-            ctx["stop"] = "document is not an invoice"
+            if poorly_read:
+                s.add("hold", "EXTRACTION_FAILED", f"This scan is too poor to read reliably (OCR quality {rq:.0%}), "
+                                                   f"so we can't tell whether it's an invoice. A person should look "
+                                                   f"at it or ask for a better copy.")
+                ctx["stop"] = "document could not be read reliably"
+            else:
+                s.add("reject", "NOT_AN_INVOICE", "This document doesn't look like an invoice (no invoice wording, "
+                                                  "no invoice number, no total). Nothing to pay; return it to the "
+                                                  "sender.")
+                ctx["stop"] = "document is not an invoice"
     yield from stage("extract", extract)
     x = ctx.get("x")
 
@@ -240,9 +250,19 @@ def run(file_bytes, filename, extract_fn, con, today=None):
             if scored and scored[0][0] >= config.NAME_MATCH_MIN:
                 match, how = scored[0][1], f"name similarity {scored[0][0]:.0%}"
         if not match:
-            s.add("reject", "VENDOR_UNKNOWN", f"'{x.get('vendor_name') or 'Unnamed vendor'}' is not in the approved "
-                                              f"vendor master. Unknown suppliers aren't paid until onboarded.",
-                  ["vendor_name", "vendor_gstin"])
+            name = x.get("vendor_name") or "Unnamed vendor"
+            name_conf = (x.get("field_confidence") or {}).get("vendor_name", 0)
+            # Reject only when we're sure who it is: a valid (checksummed) GSTIN, a confidently read
+            # name, or exact text from a digital PDF. Otherwise it may just be a misread: hold.
+            sure = (gst and V.gstin_valid(gst)) or name_conf >= config.CONFIDENCE_MIN or not ctx.get("poorly_read") \
+                and not x.get("is_scanned")
+            if sure:
+                s.add("reject", "VENDOR_UNKNOWN", f"'{name}' is not in the approved vendor master. Unknown suppliers "
+                                                  f"aren't paid until onboarded.", ["vendor_name", "vendor_gstin"])
+            else:
+                s.add("hold", "VENDOR_UNKNOWN", f"Couldn't identify the vendor confidently (read '{name}', confidence "
+                                                f"{name_conf:.2f}) - possibly a misread. A person should check the "
+                                                f"document before anything is rejected.", ["vendor_name", "vendor_gstin"])
             return
         ctx["vendor"] = match
         s.data = {"vendor_id": match["vendor_id"], "matched_by": how, "master_record": match}

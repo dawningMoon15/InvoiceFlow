@@ -132,7 +132,20 @@ Each entry: **Decision** · **Why** · **Rejected** · **Trade-off**.
 - **Decision:** On start-up (cached 1 h) the app probes the configured Gemini model with a tiny request; if Google won't serve it, it tries `gemini-flash-latest`, then the newest Flash model the key lists, and says which one it uses. If none answer, AI fallback switches off with a clear message.
 - **Why:** Found on the live deployment: `gemini-2.5-flash` appeared in ListModels but returned HTTP 404 on every call, so the "model available" check lied and the AI never helped (the hybrid fell back to the built-in reader, as designed).
 - **Rejected:** Trusting ListModels; hard-coding a newer model name that will also be retired one day.
-- **Trade-off:** Up to six tiny API calls per hour on the free tier; the model used may differ from `GEMINI_MODEL` (shown in the sidebar).
+- **Also:** Requests ask for low "thinking" effort (reading an invoice needs little reasoning; the first live runs took 33–59 s with default thinking), and in Hybrid mode the AI gets at most `AI_TIMEOUT_S` = 30 s before the built-in reading is used, so a slow AI call can't stall a live demo.
+- **Trade-off:** Up to six tiny API calls per hour on the free tier; the model used may differ from `GEMINI_MODEL` (shown in the sidebar); a scan that the AI can't finish in 30 s is decided on the built-in reading alone (the trace says so).
+
+### 24. Confidence is an evidence score, validated as a ranking - not sold as a probability
+- **Decision:** Keep the hand-set evidence weights, describe the number as an evidence score, and validate it with `tests/calibration.py` (56 deliberately degraded scans/photos, 339 readings).
+- **Why (measured):** Scores rank correctly (below 0.50 → 18% right, 0.50–0.75 → 75%, 0.75–0.90 → 97%, 0.90–0.95 → 99%, 0.95+ → 39/39). Above the 0.75 gate, 4 of 217 readings were wrong (1.8%); none led to a payment: 30 documents had a wrong vendor/GSTIN/invoice no./PO/bank/total and 0 were approved - arithmetic, checksum and master-data checks stopped them. Only 10 readings scored 0.99, so "99% sure" is **not** proven (95% range 72–100%); the clean-sample eval (0 errors in 195) only bounds the error rate below ~1.5%.
+- **Rejected:** Claiming 0.99 = 99%; fitting a calibration curve on 339 synthetic readings (would overfit).
+- **Trade-off:** The number is honest but not a probability; real calibration needs a few hundred real invoices with corrections from the review queue. The hybrid "both agree → 0.99" score is untested until `python tests/calibration.py --engine hybrid` is run with a key.
+
+### 25. A misread is not a fact: poor scans HOLD instead of REJECT
+- **Decision:** `VENDOR_UNKNOWN` and `NOT_AN_INVOICE` REJECT only when the read is trustworthy (valid GSTIN, confidently read name, or exact digital-PDF text; OCR quality ≥ `READ_QUALITY_MIN`). Otherwise they HOLD.
+- **Why (found by the stress test):** 20 badly degraded invoices from *known* vendors were being rejected as "unknown vendor" or "not an invoice" - telling a real supplier "we won't pay" because our OCR failed. After the fix: 0 rejects, 50 holds, 6 approvals (all correct).
+- **Rejected:** Rejecting on any unmatched name.
+- **Trade-off:** A genuinely unknown vendor sending a terrible scan now costs a human look instead of an automatic reject.
 
 ### 20. Free stack only
 - **Decision:** pdfplumber + Tesseract + Poppler (packages.txt), optional free Gemini key, SQLite, Streamlit Community Cloud.

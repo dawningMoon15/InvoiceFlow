@@ -29,6 +29,10 @@ AI_CONFIDENCE_CAP = 0.90
 # Vendor name fuzzy-match threshold (0-1) when GSTIN is not on the invoice.
 NAME_MATCH_MIN = 0.85
 
+# Average OCR word confidence below which a scan counts as "poorly read": the process then
+# won't REJECT it as "not an invoice" or "unknown vendor" (a misread isn't a fact) - it HOLDs.
+READ_QUALITY_MIN = 0.75
+
 # --------------------------------------------------------------------------- the buyer (us)
 BUYER_NAME = "Northwind Retail Pvt Ltd"
 BUYER_GSTIN = "29AAACN7788Q1ZB"
@@ -44,7 +48,8 @@ MAX_FILE_MB = 10
 MAX_PAGES = 3                              # read up to this many pages per invoice
 ALLOWED_EXTENSIONS = ["pdf", "png", "jpg", "jpeg"]
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash"           # if Google stops serving it, the app falls back automatically
+AI_TIMEOUT_S = 30                            # Hybrid: after this the built-in reading is used
 
 # --------------------------------------------------------------------------- label synonyms
 # The built-in reader finds these labels on the page, then takes the nearest value

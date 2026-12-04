@@ -673,6 +673,8 @@ def parse(doc):
     x["field_confidence"] = {f: (conf.get(f, 0.0) if x.get(f) not in (None, "") else 0.0) for f in FIELDS}
     x["field_evidence"] = {f: ev[f] for f in FIELDS if f in ev and x.get(f) not in (None, "")}
     x["field_source"] = {f: "local" for f in FIELDS if x.get(f) not in (None, "")}
+    confs = [w["conf"] for w in doc["words"] if w.get("conf") is not None]
+    x["read_quality"] = round(sum(confs) / len(confs) / 100, 2) if scanned and confs else 1.0
     x["is_invoice"] = bool(re.search(r"\b(invoice|bill)\b", text, re.I)) or \
         (x.get("invoice_number") is not None and x.get("total_amount") is not None)
 

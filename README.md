@@ -46,6 +46,7 @@ python tests/test_pipeline.py            # offline fixtures: rules only
 python tests/test_pipeline.py --local    # same sequence through the built-in reader (needs tesseract)
 python tests/test_units.py
 python tests/eval_extraction.py          # writes eval_results.json
+python tests/calibration.py              # do confidence scores mean anything? -> calibration_results.json
 pip install -r requirements-dev.txt && python tools/make_invoices.py   # regenerate samples
 ```
 
@@ -72,7 +73,7 @@ Extra edge cases: 07 (missing invoice no. → HOLD), 08 (lines don't add up → 
 3. **Advanced settings**: Python **3.12** (tested). Secrets are optional:
    ```
    GEMINI_API_KEY = "your-free-ai-studio-key"
-   # GEMINI_MODEL = "gemini-2.5-flash"
+   # GEMINI_MODEL = "gemini-3.5-flash"   # optional; the app falls back if Google retires it
    ```
 4. Deploy. First build takes a few minutes (`packages.txt` installs Tesseract + Poppler).
 5. Smoke test: Dashboard → **Process the sample inbox** → 11 invoices, 4 approved · 6 on hold · 1 rejected.

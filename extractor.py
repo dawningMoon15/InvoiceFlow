@@ -161,7 +161,8 @@ def resolve_model(api_key, preferred):
         if ok:
             if m == preferred:
                 return m, True, f"Model {m} ready."
-            return m, True, f"'{preferred}' isn't served to this key ({first_err}). Using {m} instead."
+            reason = "retired for new keys" if first_err and "no longer available" in first_err else "not served"
+            return m, True, f"Using {m} ('{preferred}' is {reason} for this key)."
         first_err = first_err or detail
     return None, False, f"No Gemini model answered for this key ({first_err}). AI fallback is off."
 
@@ -208,22 +209,38 @@ def normalise_ai(data):
     return x
 
 
-def gemini_extract(file_bytes, filename, api_key, model):
-    """Returns (extraction_dict, meta). Raises ExtractionError on failure."""
+def _response_text(resp):
+    """The JSON text part of a generateContent response (skips any 'thought' parts)."""
+    parts = resp["candidates"][0]["content"]["parts"]
+    return next(p["text"] for p in parts if "text" in p and not p.get("thought"))
+
+
+def gemini_extract(file_bytes, filename, api_key, model, timeout=None):
+    """Returns (extraction_dict, meta). Raises ExtractionError on failure.
+    timeout = total seconds allowed across attempts (None = generous default)."""
     if not api_key:
         raise ExtractionError("No GEMINI_API_KEY configured.")
     url = f"{API}/models/{model}:generateContent"
     parts = [{"inline_data": {"mime_type": mime_for(filename),
                               "data": base64.b64encode(file_bytes).decode()}},
              {"text": PROMPT}]
-    gen = {"temperature": 0, "response_mime_type": "application/json", "response_schema": SCHEMA}
+    # Reading an invoice needs little reasoning: ask for low thinking effort (much faster on
+    # thinking models). Settings a model rejects are dropped one at a time on HTTP 400.
+    gen = {"temperature": 0, "response_mime_type": "application/json", "response_schema": SCHEMA,
+           "thinkingConfig": {"thinkingLevel": "low"}}
+    optional = ["thinkingConfig", "response_schema"]
     t0 = time.time()
+    deadline = t0 + (timeout or 120)
     last_err = None
-    for attempt in range(3):
+    for attempt in range(4):
+        left = deadline - time.time()
+        if left < 3:
+            last_err = (last_err or "") + f" Gave up after {int(time.time() - t0)} s."
+            break
         try:
-            resp = _post(url, api_key, {"contents": [{"parts": parts}], "generationConfig": gen})
-            text = resp["candidates"][0]["content"]["parts"][0]["text"]
-            data = normalise_ai(json.loads(text))
+            resp = _post(url, api_key, {"contents": [{"parts": parts}], "generationConfig": gen},
+                         timeout=max(3, left))
+            data = normalise_ai(json.loads(_response_text(resp)))
             usage = resp.get("usageMetadata", {})
             return data, {"model": model, "engine": "gemini",
                           "latency_ms": int((time.time() - t0) * 1000),
@@ -234,17 +251,20 @@ def gemini_extract(file_bytes, filename, api_key, model):
             if e.code == 404:
                 last_err = f"Model '{model}' is not available to this key (HTTP 404: {detail})"
                 break
-            if e.code == 400 and "response_schema" in gen:
-                gen.pop("response_schema")       # older/other models: fall back to prompt-only JSON
+            if e.code == 400 and optional:
+                gen.pop(optional.pop(0), None)  # model doesn't support it: retry without
                 continue
             if e.code in (429, 500, 502, 503, 504):
-                time.sleep(2 * (attempt + 1))    # rate limit / transient: back off and retry
+                time.sleep(min(2 * (attempt + 1), max(0, deadline - time.time() - 3)))
                 continue
             break
-        except (KeyError, IndexError, json.JSONDecodeError) as e:
-            last_err = f"Model returned an unreadable response ({e})."
+        except (KeyError, IndexError, StopIteration, json.JSONDecodeError) as e:
+            last_err = f"Model returned an unreadable response ({type(e).__name__})."
         except Exception as e:                   # network, timeout
-            last_err = str(e)
+            last_err = f"{type(e).__name__}: {e}"
+            if "timed out" in str(e).lower():
+                last_err = f"AI didn't answer within {int(time.time() - t0)} s."
+                break
             time.sleep(1)
     raise ExtractionError(last_err or "Unknown extraction failure.")
 
@@ -331,6 +351,7 @@ def merge(local, ai):
     x["currency"] = local.get("currency") or ai.get("currency") or "INR"
     x["is_scanned"] = bool(local.get("is_scanned"))
     x["is_invoice"] = bool(local.get("is_invoice")) or bool(ai.get("is_invoice"))
+    x["read_quality"] = local.get("read_quality")
     x["field_confidence"], x["field_source"], x["field_evidence"] = conf, src, ev
     x["conflicts"] = conflicts
     notes = [n for n in (local.get("extraction_notes"), ai.get("extraction_notes") and "AI: " + ai["extraction_notes"]) if n]

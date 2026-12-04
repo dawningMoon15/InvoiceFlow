@@ -1,0 +1,123 @@
+{
+  "engine": "built-in",
+  "documents": 56,
+  "field_slots": 616,
+  "returned": 339,
+  "reliability": [
+    {
+      "band": "0.00-0.50",
+      "n": 38,
+      "correct": 7,
+      "accuracy": 0.18421052631578946,
+      "ci_low": 0.0922164845325749,
+      "ci_high": 0.33419168341511346,
+      "mean_conf": 0.27526315789473693
+    },
+    {
+      "band": "0.50-0.75",
+      "n": 84,
+      "correct": 63,
+      "accuracy": 0.75,
+      "ci_low": 0.6478552553489343,
+      "ci_high": 0.830278111984994,
+      "mean_conf": 0.6311904761904757
+    },
+    {
+      "band": "0.75-0.90",
+      "n": 93,
+      "correct": 90,
+      "accuracy": 0.967741935483871,
+      "ci_low": 0.9094046653225201,
+      "ci_high": 0.9889695870648839,
+      "mean_conf": 0.8318279569892475
+    },
+    {
+      "band": "0.90-0.95",
+      "n": 85,
+      "correct": 84,
+      "accuracy": 0.9882352941176471,
+      "ci_low": 0.9363267530020379,
+      "ci_high": 0.9979202664122908,
+      "mean_conf": 0.9177647058823527
+    },
+    {
+      "band": "0.95-0.99",
+      "n": 29,
+      "correct": 29,
+      "accuracy": 1.0,
+      "ci_low": 0.8830264055344442,
+      "ci_high": 1.0000000000000002,
+      "mean_conf": 0.9634482758620689
+    },
+    {
+      "band": "0.99",
+      "n": 10,
+      "correct": 10,
+      "accuracy": 1.0,
+      "ci_low": 0.7224598312333834,
+      "ci_high": 1.0,
+      "mean_conf": 0.99
+    }
+  ],
+  "ece": 0.09802359882005915,
+  "gate": 0.75,
+  "passed_gate": 217,
+  "silent_errors": 4,
+  "critical_passed_gate": 122,
+  "critical_silent_errors": 1,
+  "wrong_total": 56,
+  "wrong_caught_by_low_score": 52,
+  "silent_examples": [
+    {
+      "doc": "02_split_part1_brightpath",
+      "level": "harsh",
+      "field": "invoice_date",
+      "got": "2006-12-16",
+      "want": "2026-11-16",
+      "conf": 0.77,
+      "returned": true,
+      "correct": false,
+      "source": "local"
+    },
+    {
+      "doc": "03_split_part2_brightpath",
+      "level": "medium",
+      "field": "tax_amount",
+      "got": 22500.0,
+      "want": 45000.0,
+      "conf": 0.81,
+      "returned": true,
+      "correct": false,
+      "source": "local"
+    },
+    {
+      "doc": "06_bank_change_zenith",
+      "level": "harsh",
+      "field": "total_amount",
+      "got": 9000.0,
+      "want": 59000.0,
+      "conf": 0.9,
+      "returned": true,
+      "correct": false,
+      "source": "local"
+    },
+    {
+      "doc": "H2_keyvalue_acme",
+      "level": "medium",
+      "field": "subtotal",
+      "got": 400.0,
+      "want": 37400,
+      "conf": 0.86,
+      "returned": true,
+      "correct": false,
+      "source": "local"
+    }
+  ],
+  "decisions": {
+    "APPROVE": 6,
+    "HOLD": 50,
+    "REJECT": 0
+  },
+  "docs_with_wrong_payment_field": 30,
+  "unsafe_approvals": []
+}

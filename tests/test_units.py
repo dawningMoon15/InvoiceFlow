@@ -195,7 +195,7 @@ class ModelResolution(unittest.TestCase):
         self.fake(["gemini-2.5-flash", "gemini-flash-latest", "gemini-3.0-flash"], {"gemini-flash-latest"})
         model, ok, msg = extractor.resolve_model("k", "gemini-2.5-flash")
         self.assertEqual((model, ok), ("gemini-flash-latest", True))
-        self.assertIn("isn't served", msg)
+        self.assertIn("Using gemini-flash-latest", msg)
 
     def test_newest_flash_when_no_alias(self):
         self.fake(["gemini-2.5-flash", "gemini-3.0-flash", "gemini-3.0-flash-lite", "gemini-3.0-flash-tts"],
@@ -206,6 +206,59 @@ class ModelResolution(unittest.TestCase):
         self.fake(["gemini-2.5-flash"], set())
         model, ok, _ = extractor.resolve_model("k", "gemini-2.5-flash")
         self.assertEqual((model, ok), (None, False))
+
+
+class GeminiCall(unittest.TestCase):
+    """Request shape and graceful degradation, with the HTTP layer mocked."""
+    def setUp(self):
+        self._post = extractor._post
+
+    def tearDown(self):
+        extractor._post = self._post
+
+    def ok_response(self):
+        body = {"vendor_name": "Acme Office Supplies Pvt Ltd", "invoice_number": "INV-A-7781",
+                "total_amount": 118590, "invoice_date": "03-Nov-2026", "line_items": [],
+                "field_confidence": {"total_amount": 0.97}, "is_scanned": False, "is_invoice": True}
+        return {"candidates": [{"content": {"parts": [{"thought": True, "text": "thinking…"},
+                                                      {"text": json.dumps(body)}]}}]}
+
+    def test_low_thinking_requested_and_thought_parts_skipped(self):
+        sent = []
+
+        def fake(url, key, body, timeout=90):
+            sent.append(body["generationConfig"])
+            return self.ok_response()
+        extractor._post = fake
+        x, meta = extractor.gemini_extract(b"%PDF", "a.pdf", "k", "gemini-3.5-flash", timeout=30)
+        self.assertEqual(sent[0]["thinkingConfig"], {"thinkingLevel": "low"})
+        self.assertEqual(x["total_amount"], 118590.0)
+        self.assertEqual(x["invoice_date"], "2026-11-03")
+        self.assertEqual(x["field_confidence"]["total_amount"], config.AI_CONFIDENCE_CAP)   # capped
+
+    def test_unsupported_setting_is_dropped_on_400(self):
+        import io
+        import urllib.error
+        sent = []
+
+        def fake(url, key, body, timeout=90):
+            sent.append(dict(body["generationConfig"]))
+            if "thinkingConfig" in body["generationConfig"]:
+                raise urllib.error.HTTPError(url, 400, "bad", {}, io.BytesIO(b'{"error":{"message":"thinking"}}'))
+            return self.ok_response()
+        extractor._post = fake
+        x, meta = extractor.gemini_extract(b"%PDF", "a.pdf", "k", "m", timeout=30)
+        self.assertEqual(meta["attempts"], 2)
+        self.assertNotIn("thinkingConfig", sent[1])
+        self.assertIn("response_schema", sent[1])
+
+    def test_timeout_raises_clearly(self):
+        def fake(url, key, body, timeout=90):
+            raise TimeoutError("The read operation timed out")
+        extractor._post = fake
+        with self.assertRaises(extractor.ExtractionError) as ctx:
+            extractor.gemini_extract(b"%PDF", "a.pdf", "k", "m", timeout=30)
+        self.assertIn("didn't answer", str(ctx.exception))
 
 
 # --------------------------------------------------------------------------- controls
@@ -277,6 +330,34 @@ class Controls(DBTest):
         for st in rec["stages"]:
             for f in st["findings"]:
                 self.assertIn(f["code"], config.REASON_CODES)
+
+
+class MisreadIsNotReject(DBTest):
+    """A bad scan of a real vendor's invoice must HOLD, not REJECT: a misread isn't a fact."""
+    def scan(self, **changes):
+        x = fixture("01_happy_acme")
+        x.update(is_scanned=True, read_quality=0.55, **changes)
+        return x
+
+    def test_garbled_vendor_on_poor_scan_holds(self):
+        x = self.scan(vendor_name="Acrne 0ffice", vendor_gstin=None)
+        x["field_confidence"]["vendor_name"] = 0.4
+        rec = self.run_pipe(engine(x))
+        self.assertEqual(rec["decision"], "HOLD")
+        self.assertIn("VENDOR_UNKNOWN", rec["reason_codes"])
+
+    def test_unknown_vendor_on_clean_pdf_still_rejects(self):
+        x = fixture("01_happy_acme")
+        x.update(vendor_name="Shadow Supplies LLP", vendor_gstin=None)
+        x["field_confidence"]["vendor_name"] = 0.6
+        rec = self.run_pipe(engine(x))
+        self.assertEqual(rec["decision"], "REJECT")
+
+    def test_unreadable_scan_is_not_called_non_invoice(self):
+        x = self.scan(is_invoice=False, invoice_number=None, total_amount=None)
+        rec = self.run_pipe(engine(x))
+        self.assertEqual(rec["decision"], "HOLD")
+        self.assertIn("EXTRACTION_FAILED", rec["reason_codes"])
 
 
 # --------------------------------------------------------------------------- robustness
